@@ -13,10 +13,6 @@
 
 </div>
 
-> 🇮🇩 **Ringkasan:** Interpolate adalah aplikasi Android (Jetpack Compose + Material 3 Expressive, antarmuka berbahasa Inggris) yang mengubah video apa pun menjadi 60, 90, atau 120 fps langsung di perangkat. Frame sisipan dibuat di GPU (OpenGL ES) dengan estimasi gerak ringan, lalu di-encode ulang memakai encoder hardware. Audio asli disalin tanpa encode ulang, dan hasilnya tersimpan di `Movies/Interpolate`. Tanpa FFmpeg, tanpa internet, tanpa akun.
-
----
-
 ## ✨ Features
 
 - **60, 90 or 120 fps output** — pick the target in the app. 24, 25, 30, 50 fps or variable-frame-rate phone recordings are retimed onto a constant frame-rate grid.
@@ -107,20 +103,7 @@ git tag v1.0 && git push origin v1.0
 
 ## 🔏 Signing
 
-Release builds are signed with the keystore committed at [`keystore/release.jks`](keystore/release.jks) so that CI produces installable, update-compatible APKs without any secrets.
-
-| | |
-|---|---|
-| Keystore | `keystore/release.jks` (JKS, RSA 4096, valid until 2126) |
-| Certificate | `CN=Mininxd, O=Mininxd, C=ID` |
-| Alias | `interpolate` |
-| Store password | `interpolate-mininxd` |
-| Key password | `interpolate-mininxd` |
-| SHA-256 | `FB:F2:53:6D:35:9D:F3:33:15:AE:6D:99:6B:A4:B2:16:57:85:2D:6A:D1:AF:48:DE:41:AD:E3:AB:F8:05:5B:0F` |
-
-The values can be overridden with environment variables (`INTERPOLATE_KEYSTORE`, `INTERPOLATE_STORE_PASSWORD`, `INTERPOLATE_KEY_ALIAS`, `INTERPOLATE_KEY_PASSWORD`) or Gradle properties (`interpolate.keystore`, `interpolate.storePassword`, `interpolate.keyAlias`, `interpolate.keyPassword`).
-
-> ⚠️ Because the key and its passwords are public, anyone can sign an APK that looks like an update of this app. That is a deliberate trade-off for an open hobby project; if you fork it for distribution, generate your own key and pass it in through CI secrets.
+The release APK is signed.
 
 ## 🧰 Tech stack
 
