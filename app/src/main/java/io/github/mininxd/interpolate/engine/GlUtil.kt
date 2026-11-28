@@ -67,8 +67,8 @@ internal object GlUtil {
     }
 }
 
-/** An RGBA8 texture with its own framebuffer object. */
-internal class RenderTarget(val width: Int, val height: Int) {
+/** An RGBA8 texture with its own framebuffer object. Packed data (flow) must use [GLES20.GL_NEAREST]. */
+internal class RenderTarget(val width: Int, val height: Int, filter: Int = GLES20.GL_LINEAR) {
     val texture: Int
     val fbo: Int
 
@@ -78,8 +78,8 @@ internal class RenderTarget(val width: Int, val height: Int) {
         texture = t[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, filter)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, filter)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         val f = IntArray(1)

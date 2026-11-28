@@ -14,7 +14,10 @@ import androidx.work.WorkManager
 import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.TargetFps
+import io.github.mininxd.interpolate.engine.ai.AiModel
+import io.github.mininxd.interpolate.engine.ai.ModelStore
 import io.github.mininxd.interpolate.engine.VideoInfo
 import io.github.mininxd.interpolate.engine.VideoInterpolator
 import io.github.mininxd.interpolate.engine.VideoProbe
@@ -33,7 +36,14 @@ import kotlinx.coroutines.withContext
 sealed interface JobState {
     data object Idle : JobState
     data object Queued : JobState
-    data class Running(val progress: Float, val renderFps: Float, val etaSeconds: Long) : JobState
+    data class Running(
+        val progress: Float,
+        val renderFps: Float,
+        val etaSeconds: Long,
+        val stage: Stage = Stage.PROCESSING,
+        /** Accelerator label for AI modes ("NPU", "GPU", "GPU + CPU", "CPU"), null for shader modes. */
+        val backend: String? = null,
+    ) : JobState
     data class Done(
         val output: Uri,
         val width: Int,
@@ -42,6 +52,8 @@ sealed interface JobState {
         val sourceHeight: Int,
         val targetFps: Int,
         val audioSkipped: Boolean,
+        val mode: InterpolationMode?,
+        val backend: String?,
     ) : JobState {
         val downscaled: Boolean
             get() = width < sourceWidth * 0.95 || height < sourceHeight * 0.95
@@ -55,15 +67,25 @@ data class UiState(
     val thumbnail: Bitmap? = null,
     val loading: Boolean = false,
     val probeError: String? = null,
-    val mode: InterpolationMode = InterpolationMode.MOTION,
+    val mode: InterpolationMode = InterpolationMode.DEFAULT,
     val codec: OutputCodec = OutputCodec.AVC,
     val targetFps: Int = TargetFps.DEFAULT,
     val hevcAvailable: Boolean = false,
+    /** Models already downloaded to the device. */
+    val modelsReady: Set<AiModel> = emptySet(),
+    /** Accelerator each model used on its last run on this device. */
+    val lastBackend: Map<AiModel, String> = emptyMap(),
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val _ui = MutableStateFlow(UiState())
+    private val _ui = MutableStateFlow(
+        UiState(
+            mode = prefs.getString(PREF_MODE, null)
+                ?.let { runCatching { InterpolationMode.valueOf(it) }.getOrNull() }
+                ?: InterpolationMode.DEFAULT,
+        ),
+    )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     /** Persisted so a finished WorkManager job is not shown again after reset or process restore. */
@@ -79,7 +101,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) { infos, dismissed ->
         val info = infos.lastOrNull()
         lastJobId = info?.id
-        if (info == null || info.id == dismissed) JobState.Idle else info.toJobState()
+        val state = if (info == null || info.id == dismissed) JobState.Idle else info.toJobState()
+        if (state is JobState.Done) onFinished(state)
+        state
     }.stateIn(viewModelScope, SharingStarted.Eagerly, JobState.Idle)
 
     init {
@@ -87,6 +111,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val hevc = VideoInterpolator.hasEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC)
             _ui.update { it.copy(hevcAvailable = hevc) }
         }
+        refreshModels()
+    }
+
+    private fun refreshModels() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val ready = AiModel.entries.filter { ModelStore.isReady(ctx, it) }.toSet()
+            val backends = AiModel.entries.mapNotNull { m -> prefs.getString(PREF_BACKEND + m.name, null)?.let { m to it } }.toMap()
+            _ui.update { it.copy(modelsReady = ready, lastBackend = backends) }
+        }
+    }
+
+    private fun onFinished(done: JobState.Done) {
+        val model = done.mode?.model ?: return
+        val backend = done.backend ?: return
+        if (prefs.getString(PREF_BACKEND + model.name, null) != backend) {
+            prefs.edit().putString(PREF_BACKEND + model.name, backend).apply()
+        }
+        refreshModels()
     }
 
     fun select(uri: Uri) {
@@ -106,7 +149,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setMode(mode: InterpolationMode) = _ui.update { it.copy(mode = mode) }
+    fun setMode(mode: InterpolationMode) {
+        prefs.edit().putString(PREF_MODE, mode.name).apply()
+        _ui.update { it.copy(mode = mode) }
+    }
     fun setCodec(codec: OutputCodec) = _ui.update { it.copy(codec = codec) }
     fun setTargetFps(fps: Int) = _ui.update { it.copy(targetFps = fps) }
 
@@ -148,6 +194,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val PREFS = "interpolate"
         const val PREF_DISMISSED_JOB = "dismissed_job"
+        const val PREF_MODE = "mode"
+        const val PREF_BACKEND = "backend_"
     }
 }
 
@@ -160,6 +208,9 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             progress = p,
             renderFps = progress.getFloat(InterpolateWorker.KEY_RENDER_FPS, 0f),
             etaSeconds = progress.getLong(InterpolateWorker.KEY_ETA, -1),
+            stage = progress.getString(InterpolateWorker.KEY_STAGE)
+                ?.let { runCatching { Stage.valueOf(it) }.getOrNull() } ?: Stage.PROCESSING,
+            backend = progress.getString(InterpolateWorker.KEY_BACKEND),
         )
     }
     WorkInfo.State.SUCCEEDED -> outputData.getString(InterpolateWorker.KEY_OUTPUT)?.let {
@@ -171,6 +222,9 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             sourceHeight = outputData.getInt(InterpolateWorker.KEY_SRC_HEIGHT, 0),
             targetFps = outputData.getInt(InterpolateWorker.KEY_TARGET_FPS, TargetFps.DEFAULT),
             audioSkipped = outputData.getBoolean(InterpolateWorker.KEY_AUDIO_SKIPPED, false),
+            mode = outputData.getString(InterpolateWorker.KEY_MODE)
+                ?.let { runCatching { InterpolationMode.valueOf(it) }.getOrNull() },
+            backend = outputData.getString(InterpolateWorker.KEY_BACKEND),
         )
     } ?: JobState.Failed("No output")
     WorkInfo.State.FAILED -> JobState.Failed(outputData.getString(InterpolateWorker.KEY_ERROR) ?: "Unknown error")

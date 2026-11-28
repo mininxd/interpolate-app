@@ -2,7 +2,7 @@
 
 # 🎞️ Interpolate
 
-**Turn any video into buttery-smooth 60, 90 or 120 fps — entirely on your phone.**
+**Turn any video into buttery-smooth 60, 90 or 120 fps — entirely on your phone, with GPU shaders or AI on the NPU.**
 
 [![Build](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml/badge.svg)](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml)
 [![Version](https://img.shields.io/badge/version-1.0-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
@@ -16,10 +16,9 @@
 ## ✨ Features
 
 - **60, 90 or 120 fps output** — pick the target in the app. 24, 25, 30, 50 fps or variable-frame-rate phone recordings are retimed onto a constant frame-rate grid.
-- **Two interpolation modes**
-  - **Motion** — GPU block-matching motion estimation + motion-compensated warping, with automatic fallback to blending where the warp is unreliable (occlusions, scene cuts).
-  - **Blend** — classic frame blending; the lightest option for older devices.
-- **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg, no native libraries, ~2 MB APK.
+- **Eight interpolation modes to experiment with** — five GPU shader modes and three AI modes (see [the table below](#-interpolation-modes)). Anything approximate is labelled **Experimental** in the app.
+- **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
+- **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
 - **H.264 or HEVC** output (HEVC is offered only when your device has an encoder for it).
 - **Original audio kept** — the audio track is copied bit-for-bit (passthrough), interleaved with the new video.
 - **Runs in the background** — a WorkManager foreground job with a progress notification and a cancel action; you can leave the app.
@@ -28,6 +27,31 @@
 - **Material 3 Expressive UI** — `MaterialExpressiveTheme`, expressive motion scheme, `LargeFlexibleTopAppBar`, `ContainedLoadingIndicator`, `LinearWavyProgressIndicator`, connected `ToggleButton` groups, shape-morphing buttons and `MaterialShapes`. Dynamic color on Android 12+, light & dark themes, themed (monochrome) adaptive icon.
 - English-only UI (the app is locked to the `en` locale).
 
+## 🎛️ Interpolation modes
+
+| Mode | Family | How it works | Speed | Status |
+|---|---|---|---|---|
+| **Frame repeat** | GPU shaders | Repeats the nearest original frame. No new images, just a constant output frame rate. | ⚡⚡⚡⚡ | Stable |
+| **Blend** | GPU shaders | Cross-fades neighbouring frames. | ⚡⚡⚡⚡ | Stable |
+| **Motion** *(default)* | GPU shaders | Block matching on a 1/8 luma copy, motion-compensated warp, cross-fade fallback at occlusions. | ⚡⚡⚡ | Stable |
+| **Motion HQ** | GPU shaders | Two-level block search (1/8, then a 1/4 refinement) in **both** directions; each pixel picks the direction whose warp agrees best. | ⚡⚡ | Experimental |
+| **Optical flow** | GPU shaders | Dense sub-pixel pyramidal Lucas-Kanade (4 levels, 3 iterations each), vectors packed 16 bits per component into RGBA8. | ⚡⚡ | Experimental |
+| **RIFE Fast** | AI | [RIFE 4.25 Lite](https://github.com/hzwer/Practical-RIFE) once per frame pair at the halfway point; other in-between frames fade toward it, so 90/120 fps are only partly AI. | 🐢 | Experimental |
+| **RIFE** | AI | RIFE 4.25 Lite applied recursively (bisection on a 1/8 grid) to reach each output time. Up to 7 network runs per pair. | 🐢🐢 | Experimental |
+| **FILM** | AI | [FILM](https://github.com/google-research/frame-interpolation) once per output frame at the exact time. Usually falls back to the CPU. | 🐢🐢🐢 | Experimental |
+
+**About the AI modes**
+
+- The networks work at a fixed size (RIFE 768×640, FILM 512×512). Interpolate feeds them a downscaled copy of each frame, upscales the result on the GPU and adds full-resolution detail back from the Motion warp (`detail = warp − lowpass(warp)`, only where the warp is reliable). That is why they are labelled Experimental.
+- Models are **not** bundled. The first time you start an AI mode, the app downloads the model once (RIFE ≈ 29 MB, FILM ≈ 71 MB), checks its SHA-256 and keeps it in private app storage. This download is the only thing the app uses the network for.
+- Accelerator order: **NPU → GPU → GPU + CPU → CPU**. Each candidate must pass a test inference before it is used, and the one that wins is shown while processing, on the result card, and next to the mode ("Last run on this device").
+- Expect seconds per frame pair, not milliseconds. Short clips are the best way to try them.
+
+| Model | File | Size | License | Source |
+|---|---|---|---|---|
+| RIFE 4.25 Lite | `rife-4.25-lite-576p.tflite` | 28.5 MB | MIT | [Hawkynt/mediadroid-models](https://huggingface.co/Hawkynt/mediadroid-models) |
+| FILM | `model_512_quant_float16.tflite` | 70.6 MB | Apache-2.0 | [egemenertugrul/frame-interpolation-tflite-unity](https://github.com/egemenertugrul/frame-interpolation-tflite-unity) |
+
 ## 📸 Screenshots
 
 Real captures from v1.0 running on an Android 15 emulator (light theme, no dynamic color wallpaper).
@@ -35,6 +59,10 @@ Real captures from v1.0 running on an Android 15 emulator (light theme, no dynam
 | Pick | Selected | Interpolating | Done |
 |:---:|:---:|:---:|:---:|
 | <img src="docs/screenshots/home.png" width="200" alt="Pick a video"> | <img src="docs/screenshots/selected.png" width="200" alt="Video selected"> | <img src="docs/screenshots/progress.png" width="200" alt="Interpolating"> | <img src="docs/screenshots/done.png" width="200" alt="Done"> |
+
+| GPU shader modes | AI modes | AI running | AI result |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/modes-gpu.png" width="200" alt="GPU shader modes"> | <img src="docs/screenshots/modes-ai.png" width="200" alt="AI modes"> | <img src="docs/screenshots/ai-progress.png" width="200" alt="AI mode running with its accelerator"> | <img src="docs/screenshots/ai-done.png" width="200" alt="AI result with the accelerator used"> |
 
 ## 🧠 How the interpolation works
 
@@ -62,7 +90,11 @@ flowchart LR
 5. **Synthesis.** The composite shader samples `prev` at `p + α·d` and `next` at `p − (1−α)·d`, blends them by `α`, and where the two warped samples disagree it smoothly falls back to a plain cross-fade, which hides artefacts at occlusions and scene cuts.
 6. **Encode & mux.** The result is drawn into the encoder's input surface with `eglPresentationTimeANDROID`; the hardware encoder produces H.264/HEVC at the chosen frame rate, and `MediaMuxer` interleaves it with the untouched original audio. The finished MP4 is published to `Movies/Interpolate`.
 
-Everything uses OpenGL ES 2.0 and stock Android media APIs, so it is light on memory and battery and works on practically every Android 10+ device.
+The shader modes use only OpenGL ES 2.0 and stock Android media APIs, so they are light on memory and battery and work on practically every Android 10+ device.
+
+**Motion HQ** adds a 1/4-resolution refinement around the coarse vectors (candidates from the pixel and its four neighbours, then a ±2 search), runs the whole search a second time with the frames swapped to get backward vectors, and blends the two warps per pixel by how well each one matches. **Optical flow** builds a 4-level luma pyramid and runs Lucas-Kanade with a 5×5 window coarse-to-fine.
+
+**AI modes** add one step: each decoded frame is also box-filtered to the network size and read back once (`glReadPixels`). LiteRT runs on its own thread so its GPU or NPU work never disturbs the encoder's EGL context. The network output is uploaded as a texture and composited at full resolution with the Motion detail layer.
 
 ## 📥 Download
 
@@ -77,6 +109,7 @@ Install the APK on your device (allow installs from your browser/file manager wh
 |---|---|
 | Android | 10 (API 29) or newer |
 | GPU | OpenGL ES 2.0 |
+| AI modes | Optional. NPU used on supported Qualcomm, MediaTek and Google Tensor chips; otherwise GPU or CPU. One-time model download. |
 | Target SDK | 36 · compiled against SDK 37.2 |
 
 ## 🛠️ Build from source
@@ -113,6 +146,7 @@ git tag v1.0 && git push origin v1.0
 | Activity / Lifecycle | activity-compose · lifecycle | 1.13.0 · 2.11.1 |
 | Media | MediaExtractor, MediaCodec, MediaMuxer, MediaStore | platform |
 | Rendering | EGL14 + OpenGL ES 2.0 (GLSL ES 1.00) | platform |
+| On-device AI | LiteRT (`litert`, `litert-gpu`, NPU runtimes for Qualcomm, MediaTek, Google Tensor) | 2.4.1 |
 
 ## 📁 Project layout
 
@@ -121,9 +155,13 @@ app/src/main/java/io/github/mininxd/interpolate/
 ├── MainActivity.kt            # entry point, share-target handling
 ├── InterpolateApp.kt          # notification channel
 ├── engine/
-│   ├── VideoInterpolator.kt   # decode → GL → encode → mux pipeline, 60/90/120 fps retiming
-│   ├── FrameRenderer.kt       # GL passes: copy, luma, motion search, smoothing, composite
+│   ├── InterpolationMode.kt   # the eight modes, their family and Experimental flag
+│   ├── VideoInterpolator.kt   # decode → GL → encode → mux pipeline, retiming, AI driver
+│   ├── FrameRenderer.kt       # GL passes per mode: motion search, HQ refine, optical flow, AI composite
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
+│   ├── ai/AiModel.kt          # model URLs, SHA-256, input sizes, licenses
+│   ├── ai/ModelStore.kt       # one-time download + checksum
+│   ├── ai/AiInterpolator.kt   # LiteRT CompiledModel with NPU → GPU → CPU fallback
 │   ├── EglCore.kt / GlUtil.kt # EGL + GL helpers
 │   ├── VideoProbe.kt          # metadata & thumbnail
 │   └── OutputStore.kt         # MediaStore publishing (Movies/Interpolate)
@@ -133,7 +171,9 @@ app/src/main/java/io/github/mininxd/interpolate/
 
 ## ⚠️ Known limitations
 
-- Interpolation quality is that of a fast block-matching method: very fast motion (> ~40 px per source frame), thin repeating patterns or heavy motion blur can produce soft or ghosted in-between frames.
+- The shader modes are fast classic methods: very fast motion (> ~40 px per source frame), thin repeating patterns or heavy motion blur can produce soft or ghosted in-between frames. Optical flow can wobble on repeating textures.
+- The AI modes are slow on phones without a supported NPU, and they see a downscaled frame (see above). NPU support depends on the chip vendor's drivers; when the NPU cannot compile the model the app falls back to the GPU or CPU on its own.
+- The APK is larger than a shader-only app (about 17 MB) because it ships LiteRT and the NPU runtimes; the AI models themselves are downloaded only when used.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
 - If the device encoder cannot handle the source resolution at the chosen frame rate, the output is downscaled to the largest size it supports, and the app tells you before and after the job.

@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -76,8 +78,16 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,7 +103,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mininxd.interpolate.R
 import io.github.mininxd.interpolate.engine.InterpolationMode
+import io.github.mininxd.interpolate.engine.ModeFamily
 import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.Stage
+import io.github.mininxd.interpolate.engine.ai.AiModel
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.VideoInfo
 import io.github.mininxd.interpolate.engine.VideoInterpolator
@@ -195,6 +208,8 @@ fun HomeScreen(viewModel: MainViewModel) {
                         sourceWidth = ui.video!!.width,
                         sourceHeight = ui.video!!.height,
                         hevcAvailable = ui.hevcAvailable,
+                        modelsReady = ui.modelsReady,
+                        lastBackend = ui.lastBackend,
                         enabled = !busy,
                         onMode = viewModel::setMode,
                         onCodec = viewModel::setCodec,
@@ -205,8 +220,10 @@ fun HomeScreen(viewModel: MainViewModel) {
                     Box(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
                         when (val j = job) {
                             JobState.Idle -> StartButton(ui.targetFps, onClick = start)
-                            JobState.Queued -> ProgressCard(ui.targetFps, null, 0f, -1, viewModel::cancel)
-                            is JobState.Running -> ProgressCard(ui.targetFps, j.progress, j.renderFps, j.etaSeconds, viewModel::cancel)
+                            JobState.Queued -> ProgressCard(ui.targetFps, null, 0f, -1, Stage.PROCESSING, null, ui.mode, viewModel::cancel)
+                            is JobState.Running -> ProgressCard(
+                                ui.targetFps, j.progress, j.renderFps, j.etaSeconds, j.stage, j.backend, ui.mode, viewModel::cancel,
+                            )
                             is JobState.Done -> DoneCard(
                                 j,
                                 onOpen = { openVideo(context, j.output) },
@@ -403,6 +420,8 @@ private fun OptionsCard(
     sourceWidth: Int,
     sourceHeight: Int,
     hevcAvailable: Boolean,
+    modelsReady: Set<AiModel>,
+    lastBackend: Map<AiModel, String>,
     enabled: Boolean,
     onMode: (InterpolationMode) -> Unit,
     onCodec: (OutputCodec) -> Unit,
@@ -438,21 +457,7 @@ private fun OptionsCard(
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
-            ConnectedChoice(
-                options = listOf(
-                    InterpolationMode.MOTION to stringResource(R.string.mode_motion),
-                    InterpolationMode.BLEND to stringResource(R.string.mode_blend),
-                ),
-                selected = mode,
-                enabled = enabled,
-                onSelect = onMode,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                stringResource(if (mode == InterpolationMode.MOTION) R.string.mode_motion_desc else R.string.mode_blend_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            ModePicker(mode, modelsReady, lastBackend, enabled, onMode)
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.codec_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
@@ -471,6 +476,172 @@ private fun OptionsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+private fun InterpolationMode.labelRes(): Int = when (this) {
+    InterpolationMode.DUPLICATE -> R.string.mode_duplicate
+    InterpolationMode.BLEND -> R.string.mode_blend
+    InterpolationMode.MOTION -> R.string.mode_motion
+    InterpolationMode.MOTION_HQ -> R.string.mode_motion_hq
+    InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow
+    InterpolationMode.RIFE_FAST -> R.string.mode_rife_fast
+    InterpolationMode.RIFE -> R.string.mode_rife
+    InterpolationMode.FILM -> R.string.mode_film
+}
+
+private fun InterpolationMode.descRes(): Int = when (this) {
+    InterpolationMode.DUPLICATE -> R.string.mode_duplicate_desc
+    InterpolationMode.BLEND -> R.string.mode_blend_desc
+    InterpolationMode.MOTION -> R.string.mode_motion_desc
+    InterpolationMode.MOTION_HQ -> R.string.mode_motion_hq_desc
+    InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow_desc
+    InterpolationMode.RIFE_FAST -> R.string.mode_rife_fast_desc
+    InterpolationMode.RIFE -> R.string.mode_rife_desc
+    InterpolationMode.FILM -> R.string.mode_film_desc
+}
+
+/**
+ * Family switch (connected toggle group) plus the modes of that family as selectable rows.
+ * The selected row morphs to a rounder shape, Material 3 Expressive style.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ModePicker(
+    mode: InterpolationMode,
+    modelsReady: Set<AiModel>,
+    lastBackend: Map<AiModel, String>,
+    enabled: Boolean,
+    onMode: (InterpolationMode) -> Unit,
+) {
+    var family by rememberSaveable { mutableStateOf(mode.family) }
+    ConnectedChoice(
+        options = listOf(
+            ModeFamily.CLASSIC to stringResource(R.string.mode_family_classic),
+            ModeFamily.AI to stringResource(R.string.mode_family_ai),
+        ),
+        selected = family,
+        enabled = enabled,
+        onSelect = { family = it },
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        stringResource(if (family == ModeFamily.AI) R.string.mode_family_ai_desc else R.string.mode_family_classic_desc),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(10.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        InterpolationMode.entries.filter { it.family == family }.forEach { m ->
+            ModeRow(
+                mode = m,
+                selected = m == mode,
+                enabled = enabled,
+                modelReady = m.model?.let { it in modelsReady } ?: true,
+                lastBackend = m.model?.let { lastBackend[it] },
+                onClick = { onMode(m) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ModeRow(
+    mode: InterpolationMode,
+    selected: Boolean,
+    enabled: Boolean,
+    modelReady: Boolean,
+    lastBackend: String?,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val corner by animateDpAsState(
+        targetValue = if (selected) 28.dp else 12.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "corner",
+    )
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(corner),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+            RadioButton(selected = selected, onClick = null, enabled = enabled)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(mode.labelRes()), style = MaterialTheme.typography.titleSmall)
+                    if (mode == InterpolationMode.DEFAULT) Tag(stringResource(R.string.recommended), MaterialTheme.colorScheme.primaryContainer)
+                    if (mode.experimental) Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
+                }
+                AnimatedVisibility(selected) {
+                    Column {
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(mode.descRes()), style = MaterialTheme.typography.bodySmall)
+                        val model = mode.model
+                        if (model != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                stringResource(R.string.ai_resolution_note, model.inputWidth, model.inputHeight),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    lastBackend?.let { stringResource(R.string.backend_last, it) } ?: stringResource(R.string.backend_order),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                if (modelReady) stringResource(R.string.model_ready, model.license)
+                                else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.sizeBytes), model.license),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tag(text: String, color: androidx.compose.ui.graphics.Color, icon: ImageVector? = null) {
+    Surface(shape = MaterialShapes.Pill.toShape(), color = color) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(icon, null, Modifier.size(12.dp))
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(text, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun BackendPill(text: String) {
+    Surface(
+        shape = MaterialShapes.Pill.toShape(),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.7f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -525,7 +696,16 @@ private fun StartButton(targetFps: Int, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ProgressCard(targetFps: Int, progress: Float?, renderFps: Float, etaSeconds: Long, onCancel: () -> Unit) {
+private fun ProgressCard(
+    targetFps: Int,
+    progress: Float?,
+    renderFps: Float,
+    etaSeconds: Long,
+    stage: Stage,
+    backend: String?,
+    mode: InterpolationMode,
+    onCancel: () -> Unit,
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -539,12 +719,25 @@ private fun ProgressCard(targetFps: Int, progress: Float?, renderFps: Float, eta
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                if (progress == null) stringResource(R.string.queued) else stringResource(R.string.working, targetFps),
+                when {
+                    progress == null -> stringResource(R.string.queued)
+                    stage == Stage.DOWNLOADING_MODEL -> stringResource(R.string.downloading_model, mode.model?.displayName ?: "")
+                    stage == Stage.PREPARING_MODEL -> stringResource(R.string.preparing_title)
+                    else -> stringResource(R.string.working, targetFps)
+                },
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
+                textAlign = TextAlign.Center,
             )
+            if (backend != null) {
+                Spacer(Modifier.height(8.dp))
+                BackendPill(
+                    if (stage == Stage.PREPARING_MODEL) stringResource(R.string.preparing_backend, backend)
+                    else stringResource(R.string.running_on, backend),
+                )
+            }
             Spacer(Modifier.height(4.dp))
-            AnimatedVisibility(progress != null) {
+            AnimatedVisibility(progress != null && stage != Stage.PREPARING_MODEL) {
                 Text(
                     "${((progress ?: 0f) * 100).toInt()}%",
                     style = MaterialTheme.typography.displaySmall,
@@ -552,12 +745,12 @@ private fun ProgressCard(targetFps: Int, progress: Float?, renderFps: Float, eta
                 )
             }
             Spacer(Modifier.height(12.dp))
-            if (progress == null) {
+            if (progress == null || stage == Stage.PREPARING_MODEL) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth())
             } else {
                 LinearWavyProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
             }
-            if (progress != null && renderFps > 0f) {
+            if (progress != null && renderFps > 0f && stage == Stage.PROCESSING) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     stringResource(R.string.speed_fmt, renderFps, if (etaSeconds >= 0) formatDuration(etaSeconds) else "–"),
@@ -607,6 +800,11 @@ private fun DoneCard(done: JobState.Done, onOpen: () -> Unit, onShare: () -> Uni
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                 textAlign = TextAlign.Center,
             )
+            val modeName = done.mode?.let { stringResource(it.labelRes()) }
+            if (modeName != null) {
+                Spacer(Modifier.height(8.dp))
+                BackendPill(if (done.backend != null) stringResource(R.string.ran_on, modeName, done.backend) else modeName)
+            }
             if (done.downscaled) {
                 Spacer(Modifier.height(6.dp))
                 Text(

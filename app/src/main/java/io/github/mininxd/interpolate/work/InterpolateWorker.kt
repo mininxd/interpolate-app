@@ -21,6 +21,7 @@ import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.OutputStore
+import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.VideoInterpolator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,6 +32,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
 
     private var lastNotify = 0L
     private var targetFps = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT)
+    private var stage = Stage.PROCESSING
+    private var backendLabel: String? = null
 
     override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(0, indeterminate = true)
 
@@ -38,7 +41,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         val uri = inputData.getString(KEY_INPUT)?.toUri() ?: return Result.failure(workDataOf(KEY_ERROR to "Missing input"))
         val name = inputData.getString(KEY_NAME) ?: "video.mp4"
         val options = InterpolationOptions(
-            mode = runCatching { InterpolationMode.valueOf(inputData.getString(KEY_MODE)!!) }.getOrDefault(InterpolationMode.MOTION),
+            mode = runCatching { InterpolationMode.valueOf(inputData.getString(KEY_MODE)!!) }.getOrDefault(InterpolationMode.DEFAULT),
             codec = runCatching { OutputCodec.valueOf(inputData.getString(KEY_CODEC)!!) }.getOrDefault(OutputCodec.AVC),
             targetFps = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT),
         )
@@ -61,10 +64,15 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                                 KEY_RENDER_FPS to p.renderFps,
                                 KEY_ETA to p.etaSeconds,
                                 KEY_FRAMES to p.framesWritten,
+                                KEY_STAGE to p.stage.name,
+                                KEY_BACKEND to p.backend?.label,
                             ),
                         )
                         val now = System.currentTimeMillis()
-                        if (now - lastNotify > 1000) {
+                        val changed = p.stage != stage || p.backend?.label != backendLabel
+                        stage = p.stage
+                        backendLabel = p.backend?.label
+                        if (changed || now - lastNotify > 1000) {
                             lastNotify = now
                             setForegroundAsync(foregroundInfo((p.fraction * 100).toInt(), indeterminate = false))
                         }
@@ -83,6 +91,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                     KEY_TARGET_FPS to result.targetFps,
                     KEY_FRAMES to result.frames,
                     KEY_AUDIO_SKIPPED to (result.hadAudio && !result.audioCopied),
+                    KEY_MODE to options.mode.name,
+                    KEY_BACKEND to result.backend?.label,
                 ),
             )
         } catch (e: CancellationException) {
@@ -101,10 +111,15 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(applicationContext.getString(R.string.notif_title, targetFps))
             .setContentText(
-                if (indeterminate) applicationContext.getString(R.string.queued)
-                else applicationContext.getString(R.string.notif_progress, percent, targetFps),
+                when {
+                    indeterminate -> applicationContext.getString(R.string.queued)
+                    stage == Stage.DOWNLOADING_MODEL -> applicationContext.getString(R.string.notif_downloading, percent)
+                    stage == Stage.PREPARING_MODEL -> applicationContext.getString(R.string.preparing_backend, backendLabel ?: "")
+                    backendLabel != null -> applicationContext.getString(R.string.notif_progress_ai, percent, targetFps, backendLabel)
+                    else -> applicationContext.getString(R.string.notif_progress, percent, targetFps)
+                },
             )
-            .setProgress(100, percent, indeterminate)
+            .setProgress(100, percent, indeterminate || stage == Stage.PREPARING_MODEL)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -136,6 +151,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_SRC_HEIGHT = "src_h"
         const val KEY_AUDIO_SKIPPED = "audio_skipped"
         const val KEY_ERROR = "error"
+        const val KEY_STAGE = "stage"
+        const val KEY_BACKEND = "backend"
         private const val NOTIFICATION_ID = 6060
 
         fun enqueue(context: Context, input: Uri, name: String, options: InterpolationOptions) {

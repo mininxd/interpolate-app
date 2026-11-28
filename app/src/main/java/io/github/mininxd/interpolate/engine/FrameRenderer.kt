@@ -2,23 +2,32 @@ package io.github.mininxd.interpolate.engine
 
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
+/** Image sources the AI composite can mix: the two source frames at AI resolution, or the network output. */
+internal enum class AiLayer { PREV, NEXT, AI }
+
 /**
- * Owns every GL resource used to synthesize frames. Must be used on the thread that owns the EGL
- * context.
+ * Owns every GL resource used to synthesize frames for one [InterpolationMode]. Must be used on
+ * the thread that owns the EGL context.
  *
  * @param srcWidth  decoded frame width (coded, unrotated)
  * @param srcHeight decoded frame height
  * @param outWidth  encoder surface width
  * @param outHeight encoder surface height
+ * @param aiWidth   network input width for AI modes (0 otherwise)
+ * @param aiHeight  network input height for AI modes (0 otherwise)
  */
 internal class FrameRenderer(
     private val srcWidth: Int,
     private val srcHeight: Int,
     private val outWidth: Int,
     private val outHeight: Int,
-    private val motion: Boolean,
+    private val mode: InterpolationMode,
+    private val aiWidth: Int = 0,
+    private val aiHeight: Int = 0,
 ) {
     val oesTexture: Int = GlUtil.oesTexture()
 
@@ -32,27 +41,86 @@ internal class FrameRenderer(
         ),
     )
 
-    private val copyProgram = GlUtil.program(Shaders.VERTEX, Shaders.COPY_OES)
-    private val compositeProgram = GlUtil.program(Shaders.VERTEX, Shaders.COMPOSITE)
-    private val lumaProgram = if (motion) GlUtil.program(Shaders.VERTEX, Shaders.LUMA_DOWN) else 0
-    private val searchProgram = if (motion) GlUtil.program(Shaders.VERTEX, Shaders.MOTION_SEARCH) else 0
-    private val smoothProgram = if (motion) GlUtil.program(Shaders.VERTEX, Shaders.MOTION_SMOOTH) else 0
+    private val isAi = mode.family == ModeFamily.AI
+    private val usesCoarseMotion = mode == InterpolationMode.MOTION || mode == InterpolationMode.MOTION_HQ || isAi
+    private val usesHq = mode == InterpolationMode.MOTION_HQ
+    private val usesFlow = mode == InterpolationMode.OPTICAL_FLOW
+
+    private val programs = ArrayList<Int>()
+    private fun prog(fragment: String) = GlUtil.program(Shaders.VERTEX, fragment).also { programs += it }
+
+    private val copyProgram = prog(Shaders.COPY_OES)
+    private val compositeProgram = prog(Shaders.COMPOSITE)
+    private val lumaProgram = if (usesCoarseMotion) prog(Shaders.LUMA_DOWN) else 0
+    private val searchProgram = if (usesCoarseMotion) prog(Shaders.MOTION_SEARCH) else 0
+    private val smoothProgram = if (usesCoarseMotion || usesHq) prog(Shaders.MOTION_SMOOTH) else 0
+    private val luma4Program = if (usesHq || usesFlow) prog(Shaders.LUMA_DOWN4) else 0
+    private val refineProgram = if (usesHq) prog(Shaders.MOTION_REFINE) else 0
+    private val hqProgram = if (usesHq) prog(Shaders.COMPOSITE_HQ) else 0
+    private val boxProgram = if (usesFlow || isAi) prog(Shaders.COPY_2D) else 0
+    private val lkProgram = if (usesFlow) prog(Shaders.FLOW_LK) else 0
+    private val flowCompositeProgram = if (usesFlow) prog(Shaders.COMPOSITE_FLOW) else 0
+    private val aiProgram = if (isAi) prog(Shaders.COMPOSITE_AI) else 0
 
     private val lowWidth = maxOf(8, srcWidth / Shaders.MOTION_SCALE)
     private val lowHeight = maxOf(8, srcHeight / Shaders.MOTION_SCALE)
+    private val quarterWidth = maxOf(16, srcWidth / 4)
+    private val quarterHeight = maxOf(16, srcHeight / 4)
+
+    private val targets = ArrayList<RenderTarget>()
+    private fun target(w: Int, h: Int, filter: Int = GLES20.GL_LINEAR) = RenderTarget(w, h, filter).also { targets += it }
+    private fun pairOf(w: Int, h: Int, filter: Int = GLES20.GL_LINEAR) = arrayOf(target(w, h, filter), target(w, h, filter))
 
     /** Ring of two full-res frames; [prev] and [next] index into it. */
-    private val frames = arrayOf(RenderTarget(srcWidth, srcHeight), RenderTarget(srcWidth, srcHeight))
-    private val lumas = if (motion) arrayOf(RenderTarget(lowWidth, lowHeight), RenderTarget(lowWidth, lowHeight)) else emptyArray()
-    private val mvRaw = if (motion) RenderTarget(lowWidth, lowHeight) else null
-    private val mvSmooth = if (motion) RenderTarget(lowWidth, lowHeight) else null
+    private val frames = pairOf(srcWidth, srcHeight)
+
+    // Coarse block matching (Motion, Motion HQ, AI detail transfer).
+    private val lumas = if (usesCoarseMotion) pairOf(lowWidth, lowHeight) else emptyArray()
+    private val mvRaw = if (usesCoarseMotion) target(lowWidth, lowHeight) else null
+    private val mvSmooth = if (usesCoarseMotion) target(lowWidth, lowHeight) else null
+
+    // Motion HQ: backward coarse field plus 1/4 refinement in both directions.
+    private val mvRawBack = if (usesHq) target(lowWidth, lowHeight) else null
+    private val mvSmoothBack = if (usesHq) target(lowWidth, lowHeight) else null
+    private val lumas4 = if (usesHq || usesFlow) pairOf(quarterWidth, quarterHeight) else emptyArray()
+    private val refRaw = if (usesHq) target(quarterWidth, quarterHeight) else null
+    private val refFwd = if (usesHq) target(quarterWidth, quarterHeight) else null
+    private val refBwd = if (usesHq) target(quarterWidth, quarterHeight) else null
+
+    // Optical flow pyramid: level 0 is luma/4, each further level halves the size.
+    private val flowLevels = if (usesFlow) {
+        generateSequence(quarterWidth to quarterHeight) { (w, h) -> (w / 2) to (h / 2) }
+            .takeWhile { (w, h) -> w >= 16 && h >= 16 }
+            .take(FLOW_LEVELS)
+            .toList()
+    } else {
+        emptyList()
+    }
+    private val pyramids: Array<List<RenderTarget>> = if (usesFlow) {
+        Array(2) { slot -> flowLevels.mapIndexed { i, (w, h) -> if (i == 0) lumas4[slot] else target(w, h) } }
+    } else {
+        emptyArray()
+    }
+    private val flowPing = flowLevels.map { (w, h) -> target(w, h, GLES20.GL_NEAREST) }
+    private val flowPong = flowLevels.map { (w, h) -> target(w, h, GLES20.GL_NEAREST) }
+    private var flowResult: RenderTarget? = null
+
+    // AI: source frames at network resolution, network output texture, readback buffer.
+    private val aiSmall = if (isAi) pairOf(aiWidth, aiHeight) else emptyArray()
+    private val aiTexture: Int = if (isAi) createTexture(aiWidth, aiHeight) else 0
+    private val pixelBuffer: ByteBuffer? = if (isAi) {
+        ByteBuffer.allocateDirect(aiWidth * aiHeight * 4).order(ByteOrder.nativeOrder())
+    } else {
+        null
+    }
+
     private var prev = 0
     private var next = 1
-    private var motionValid = false
+    private var pairValid = false
 
     init {
-        // Neutral vector field (0.5, 0.5 == zero motion) so blend-only output is always defined.
-        mvSmooth?.let {
+        // Neutral vector fields (0.5, 0.5 == zero motion) so every output is defined.
+        listOfNotNull(mvSmooth, mvSmoothBack, refFwd, refBwd).forEach {
             it.bind()
             GLES20.glClearColor(0.5f, 0.5f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -60,75 +128,289 @@ internal class FrameRenderer(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GlUtil.check("FrameRenderer init")
     }
 
-    /** Copies the freshly latched SurfaceTexture image into the "next" slot. */
+    /** Copies the freshly latched SurfaceTexture image into the "next" slot and builds its per-frame data. */
     fun ingest(texMatrix: FloatArray) {
         frames[next].bind()
         GLES20.glUseProgram(copyProgram)
         bindTexture(copyProgram, "uTex", 0, oesTexture, external = true)
         draw(copyProgram, texMatrix)
-        if (motion) {
+        if (usesCoarseMotion) {
             lumas[next].bind()
             GLES20.glUseProgram(lumaProgram)
             bindTexture(lumaProgram, "uTex", 0, frames[next].texture)
             GLES20.glUniform2f(loc(lumaProgram, "uSrcTexel"), 1f / srcWidth, 1f / srcHeight)
             draw(lumaProgram)
         }
-        motionValid = false
+        if (usesHq || usesFlow) {
+            lumas4[next].bind()
+            GLES20.glUseProgram(luma4Program)
+            bindTexture(luma4Program, "uTex", 0, frames[next].texture)
+            GLES20.glUniform2f(loc(luma4Program, "uSrcTexel"), 1f / srcWidth, 1f / srcHeight)
+            draw(luma4Program)
+        }
+        if (usesFlow) {
+            val levels = pyramids[next]
+            for (i in 1 until levels.size) {
+                box(levels[i - 1], levels[i], spread = 0.5f)
+            }
+        }
+        if (isAi) {
+            val spread = 0.25f * maxOf(srcWidth.toFloat() / aiWidth, srcHeight.toFloat() / aiHeight).coerceAtLeast(1f)
+            box(frames[next], aiSmall[next], spread)
+        }
+        pairValid = false
         GlUtil.check("ingest")
     }
 
     /** The "next" frame becomes "prev" for the following pair. */
     fun advance() {
         val t = prev; prev = next; next = t
-        motionValid = false
+        pairValid = false
     }
 
-    private fun estimateMotion() {
-        val raw = mvRaw ?: return
-        val smooth = mvSmooth ?: return
+    private fun box(src: RenderTarget, dst: RenderTarget, spread: Float) {
+        dst.bind()
+        GLES20.glUseProgram(boxProgram)
+        bindTexture(boxProgram, "uTex", 0, src.texture)
+        GLES20.glUniform2f(loc(boxProgram, "uSrcTexel"), 1f / src.width, 1f / src.height)
+        GLES20.glUniform1f(loc(boxProgram, "uSpread"), spread)
+        draw(boxProgram)
+    }
+
+    private fun preparePair() {
+        if (pairValid) return
+        if (usesCoarseMotion) {
+            search(lumas[prev], lumas[next], mvRaw!!, mvSmooth!!)
+        }
+        if (usesHq) {
+            // Backward: prev(x) ≈ next(x + e), found by swapping the roles of the two frames.
+            search(lumas[next], lumas[prev], mvRawBack!!, mvSmoothBack!!)
+            refine(lumas4[prev], lumas4[next], mvSmooth!!, refFwd!!)
+            refine(lumas4[next], lumas4[prev], mvSmoothBack, refBwd!!)
+        }
+        if (usesFlow) estimateFlow()
+        pairValid = true
+        GlUtil.check("preparePair")
+    }
+
+    private fun search(prevLuma: RenderTarget, nextLuma: RenderTarget, raw: RenderTarget, smooth: RenderTarget) {
         raw.bind()
         GLES20.glUseProgram(searchProgram)
-        bindTexture(searchProgram, "uPrev", 0, lumas[prev].texture)
-        bindTexture(searchProgram, "uNext", 1, lumas[next].texture)
+        bindTexture(searchProgram, "uPrev", 0, prevLuma.texture)
+        bindTexture(searchProgram, "uNext", 1, nextLuma.texture)
         GLES20.glUniform2f(loc(searchProgram, "uTexel"), 1f / lowWidth, 1f / lowHeight)
         draw(searchProgram)
+        smooth(raw, smooth)
+    }
 
-        smooth.bind()
+    private fun smooth(raw: RenderTarget, out: RenderTarget) {
+        out.bind()
         GLES20.glUseProgram(smoothProgram)
         bindTexture(smoothProgram, "uMv", 0, raw.texture)
-        GLES20.glUniform2f(loc(smoothProgram, "uTexel"), 1f / lowWidth, 1f / lowHeight)
+        GLES20.glUniform2f(loc(smoothProgram, "uTexel"), 1f / raw.width, 1f / raw.height)
         draw(smoothProgram)
-        motionValid = true
-        GlUtil.check("estimateMotion")
+    }
+
+    private fun refine(prevLuma: RenderTarget, nextLuma: RenderTarget, coarse: RenderTarget, out: RenderTarget) {
+        val raw = refRaw!!
+        raw.bind()
+        GLES20.glUseProgram(refineProgram)
+        bindTexture(refineProgram, "uPrev", 0, prevLuma.texture)
+        bindTexture(refineProgram, "uNext", 1, nextLuma.texture)
+        bindTexture(refineProgram, "uCoarse", 2, coarse.texture)
+        GLES20.glUniform2f(loc(refineProgram, "uTexel"), 1f / quarterWidth, 1f / quarterHeight)
+        GLES20.glUniform2f(loc(refineProgram, "uCoarseTexel"), 1f / lowWidth, 1f / lowHeight)
+        draw(refineProgram)
+        smooth(raw, out)
+    }
+
+    /** Coarse-to-fine Lucas-Kanade, [FLOW_ITERATIONS] iterations per level. */
+    private fun estimateFlow() {
+        var current: RenderTarget? = null
+        for (level in flowLevels.indices.reversed()) {
+            val prevLuma = pyramids[prev][level]
+            val nextLuma = pyramids[next][level]
+            repeat(FLOW_ITERATIONS) { iter ->
+                val out = if ((level + iter) % 2 == 0) flowPing[level] else flowPong[level]
+                out.bind()
+                GLES20.glUseProgram(lkProgram)
+                bindTexture(lkProgram, "uPrev", 0, prevLuma.texture)
+                bindTexture(lkProgram, "uNext", 1, nextLuma.texture)
+                val init = current
+                bindTexture(lkProgram, "uFlow", 2, init?.texture ?: prevLuma.texture)
+                GLES20.glUniform2f(loc(lkProgram, "uFlowSize"), (init?.width ?: 1).toFloat(), (init?.height ?: 1).toFloat())
+                GLES20.glUniform2f(loc(lkProgram, "uTexel"), 1f / prevLuma.width, 1f / prevLuma.height)
+                GLES20.glUniform2f(loc(lkProgram, "uFull"), srcWidth.toFloat(), srcHeight.toFloat())
+                GLES20.glUniform1f(loc(lkProgram, "uHasFlow"), if (init != null) 1f else 0f)
+                draw(lkProgram)
+                current = out
+            }
+        }
+        flowResult = current
     }
 
     /**
-     * Renders the frame at phase [t] (0 = prev, 1 = next) into the encoder surface.
-     * When [usePrevOnly] is set the previous frame is emitted as-is (stream tail).
+     * Renders the frame at phase [t] (0 = prev, 1 = next) into the encoder surface for the
+     * classic modes. When [usePrevOnly] is set the previous frame is emitted as-is (stream tail).
      */
     fun renderOutput(t: Float, usePrevOnly: Boolean = false) {
-        val phase = if (usePrevOnly) 0f else t.coerceIn(0f, 1f)
-        val useMotion = motion && !usePrevOnly && phase > 0.001f && phase < 0.999f
-        if (useMotion && !motionValid) estimateMotion()
+        var phase = if (usePrevOnly) 0f else t.coerceIn(0f, 1f)
+        if (mode == InterpolationMode.DUPLICATE || isAi) phase = if (phase < 0.5f) 0f else 1f
+        val synthesize = !usePrevOnly && phase > 0.001f && phase < 0.999f
+        if (synthesize && mode != InterpolationMode.BLEND) preparePair()
 
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        GLES20.glViewport(0, 0, outWidth, outHeight)
-        GLES20.glUseProgram(compositeProgram)
-        bindTexture(compositeProgram, "uPrev", 0, frames[prev].texture)
-        bindTexture(compositeProgram, "uNext", 1, frames[if (usePrevOnly) prev else next].texture)
-        bindTexture(compositeProgram, "uMv", 2, mvSmooth?.texture ?: frames[prev].texture)
+        bindOutput()
+        when {
+            synthesize && usesHq -> {
+                GLES20.glUseProgram(hqProgram)
+                bindTexture(hqProgram, "uPrev", 0, frames[prev].texture)
+                bindTexture(hqProgram, "uNext", 1, frames[next].texture)
+                bindTexture(hqProgram, "uFwd", 2, refFwd!!.texture)
+                bindTexture(hqProgram, "uBwd", 3, refBwd!!.texture)
+                GLES20.glUniform2f(
+                    loc(hqProgram, "uRange"),
+                    Shaders.HQ_RANGE.toFloat() / quarterWidth,
+                    Shaders.HQ_RANGE.toFloat() / quarterHeight,
+                )
+                GLES20.glUniform1f(loc(hqProgram, "uT"), phase)
+                draw(hqProgram)
+            }
+            synthesize && usesFlow && flowResult != null -> {
+                val flow = flowResult!!
+                GLES20.glUseProgram(flowCompositeProgram)
+                bindTexture(flowCompositeProgram, "uPrev", 0, frames[prev].texture)
+                bindTexture(flowCompositeProgram, "uNext", 1, frames[next].texture)
+                bindTexture(flowCompositeProgram, "uFlow", 2, flow.texture)
+                GLES20.glUniform2f(loc(flowCompositeProgram, "uFlowSize"), flow.width.toFloat(), flow.height.toFloat())
+                GLES20.glUniform2f(loc(flowCompositeProgram, "uFull"), srcWidth.toFloat(), srcHeight.toFloat())
+                GLES20.glUniform1f(loc(flowCompositeProgram, "uT"), phase)
+                draw(flowCompositeProgram)
+            }
+            else -> {
+                val useMotion = synthesize && mode == InterpolationMode.MOTION
+                GLES20.glUseProgram(compositeProgram)
+                bindTexture(compositeProgram, "uPrev", 0, frames[prev].texture)
+                bindTexture(compositeProgram, "uNext", 1, frames[if (usePrevOnly) prev else next].texture)
+                bindTexture(compositeProgram, "uMv", 2, mvSmooth?.texture ?: frames[prev].texture)
+                GLES20.glUniform2f(
+                    loc(compositeProgram, "uRange"),
+                    Shaders.SEARCH_RADIUS.toFloat() / lowWidth,
+                    Shaders.SEARCH_RADIUS.toFloat() / lowHeight,
+                )
+                GLES20.glUniform1f(loc(compositeProgram, "uT"), phase)
+                GLES20.glUniform1f(loc(compositeProgram, "uMotion"), if (useMotion) 1f else 0f)
+                draw(compositeProgram)
+            }
+        }
+        GlUtil.check("renderOutput")
+    }
+
+    /**
+     * Reads the most recently ingested frame at network resolution as float32 NHWC RGB in 0..1,
+     * rows top to bottom.
+     */
+    fun readAiInput(): FloatArray {
+        val buf = pixelBuffer!!
+        val src = aiSmall[next]
+        src.bind()
+        buf.clear()
+        GLES20.glReadPixels(0, 0, aiWidth, aiHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GlUtil.check("readAiInput")
+        val out = FloatArray(aiWidth * aiHeight * 3)
+        val inv = 1f / 255f
+        for (y in 0 until aiHeight) {
+            var s = (aiHeight - 1 - y) * aiWidth * 4 // GL rows are bottom-up
+            var d = y * aiWidth * 3
+            repeat(aiWidth) {
+                out[d] = (buf.get(s).toInt() and 0xFF) * inv
+                out[d + 1] = (buf.get(s + 1).toInt() and 0xFF) * inv
+                out[d + 2] = (buf.get(s + 2).toInt() and 0xFF) * inv
+                s += 4
+                d += 3
+            }
+        }
+        return out
+    }
+
+    /** Uploads a network output (same layout as [readAiInput]) to the AI texture. */
+    fun uploadAi(data: FloatArray) {
+        val buf = pixelBuffer!!
+        buf.clear()
+        for (y in 0 until aiHeight) {
+            var s = (aiHeight - 1 - y) * aiWidth * 3
+            var d = y * aiWidth * 4
+            repeat(aiWidth) {
+                buf.put(d, toByte(data[s]))
+                buf.put(d + 1, toByte(data[s + 1]))
+                buf.put(d + 2, toByte(data[s + 2]))
+                buf.put(d + 3, -1)
+                s += 3
+                d += 4
+            }
+        }
+        buf.position(0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, aiTexture)
+        GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, aiWidth, aiHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GlUtil.check("uploadAi")
+    }
+
+    /**
+     * AI composite at phase [t]: mixes layers [a] and [b] by [w] at network resolution and adds
+     * full-resolution detail from the block-matching warp at the same phase.
+     */
+    fun renderAi(t: Float, a: AiLayer, b: AiLayer, w: Float) {
+        preparePair()
+        bindOutput()
+        GLES20.glUseProgram(aiProgram)
+        bindTexture(aiProgram, "uPrev", 0, frames[prev].texture)
+        bindTexture(aiProgram, "uNext", 1, frames[next].texture)
+        bindTexture(aiProgram, "uMv", 2, mvSmooth!!.texture)
+        bindTexture(aiProgram, "uA", 3, layerTexture(a))
+        bindTexture(aiProgram, "uB", 4, layerTexture(b))
         GLES20.glUniform2f(
-            loc(compositeProgram, "uRange"),
+            loc(aiProgram, "uRange"),
             Shaders.SEARCH_RADIUS.toFloat() / lowWidth,
             Shaders.SEARCH_RADIUS.toFloat() / lowHeight,
         )
-        GLES20.glUniform1f(loc(compositeProgram, "uT"), phase)
-        GLES20.glUniform1f(loc(compositeProgram, "uMotion"), if (useMotion) 1f else 0f)
-        draw(compositeProgram)
-        GlUtil.check("renderOutput")
+        GLES20.glUniform2f(loc(aiProgram, "uAiTexel"), 1f / aiWidth, 1f / aiHeight)
+        GLES20.glUniform1f(loc(aiProgram, "uT"), t.coerceIn(0f, 1f))
+        GLES20.glUniform1f(loc(aiProgram, "uW"), w.coerceIn(0f, 1f))
+        draw(aiProgram)
+        GlUtil.check("renderAi")
+    }
+
+    private fun layerTexture(layer: AiLayer): Int = when (layer) {
+        AiLayer.PREV -> aiSmall[prev].texture
+        AiLayer.NEXT -> aiSmall[next].texture
+        AiLayer.AI -> aiTexture
+    }
+
+    private fun bindOutput() {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, outWidth, outHeight)
+    }
+
+    private fun toByte(v: Float): Byte {
+        val i = (v * 255f + 0.5f).toInt()
+        return (if (i < 0) 0 else if (i > 255) 255 else i).toByte()
+    }
+
+    private fun createTexture(w: Int, h: Int): Int {
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GlUtil.check("createTexture")
+        return t[0]
     }
 
     private val locations = HashMap<Long, Int>()
@@ -156,13 +438,14 @@ internal class FrameRenderer(
     }
 
     fun release() {
-        frames.forEach { it.release() }
-        lumas.forEach { it.release() }
-        mvRaw?.release()
-        mvSmooth?.release()
-        listOf(copyProgram, compositeProgram, lumaProgram, searchProgram, smoothProgram)
-            .filter { it != 0 }
-            .forEach { GLES20.glDeleteProgram(it) }
+        targets.forEach { it.release() }
+        programs.forEach { GLES20.glDeleteProgram(it) }
+        if (aiTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(aiTexture), 0)
         GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0)
+    }
+
+    private companion object {
+        const val FLOW_LEVELS = 4
+        const val FLOW_ITERATIONS = 3
     }
 }

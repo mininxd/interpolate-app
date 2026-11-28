@@ -24,6 +24,10 @@ android {
         versionCode = 1
         versionName = "1.0"
         resourceConfigurations += "en"
+        ndk {
+            // arm64 covers practically every NPU/GPU phone; x86_64 is for emulators.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     signingConfigs {
@@ -61,6 +65,9 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // LiteRT's NPU provider loads vendor dispatch libraries from nativeLibraryDir,
+        // so native libraries must be extracted at install time.
+        jniLibs.useLegacyPackaging = true
     }
 }
 
@@ -85,6 +92,12 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.work.runtime.ktx)
+
+    implementation(libs.litert)
+    implementation(libs.litert.gpu)
+    implementation(libs.litert.npu.qualcomm)
+    implementation(libs.litert.npu.mediatek)
+    implementation(libs.litert.npu.google.tensor)
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
