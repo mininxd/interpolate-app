@@ -54,15 +54,15 @@
 
 ## 📸 Screenshots
 
-Real captures from v1.0 running on an Android 15 emulator (light theme, no dynamic color wallpaper).
+Real captures from v1.0 running on an Android 15 emulator (light theme, no dynamic color wallpaper). The emulator has no NPU and no OpenCL GPU, so the AI mode falls back to the CPU there.
 
-| Pick | Selected | Interpolating | Done |
+| Pick | Selected | GPU shader modes | AI modes |
 |:---:|:---:|:---:|:---:|
-| <img src="docs/screenshots/home.png" width="200" alt="Pick a video"> | <img src="docs/screenshots/selected.png" width="200" alt="Video selected"> | <img src="docs/screenshots/progress.png" width="200" alt="Interpolating"> | <img src="docs/screenshots/done.png" width="200" alt="Done"> |
+| <img src="docs/screenshots/home.png" width="200" alt="Pick a video"> | <img src="docs/screenshots/selected.png" width="200" alt="Video selected"> | <img src="docs/screenshots/modes-gpu.png" width="200" alt="GPU shader modes"> | <img src="docs/screenshots/modes-ai.png" width="200" alt="AI modes"> |
 
-| GPU shader modes | AI modes | AI running | AI result |
-|:---:|:---:|:---:|:---:|
-| <img src="docs/screenshots/modes-gpu.png" width="200" alt="GPU shader modes"> | <img src="docs/screenshots/modes-ai.png" width="200" alt="AI modes"> | <img src="docs/screenshots/ai-progress.png" width="200" alt="AI mode running with its accelerator"> | <img src="docs/screenshots/ai-done.png" width="200" alt="AI result with the accelerator used"> |
+| AI running | AI result |
+|:---:|:---:|
+| <img src="docs/screenshots/ai-progress.png" width="200" alt="AI mode running, showing the accelerator"> | <img src="docs/screenshots/ai-done.png" width="200" alt="Result card with the mode and accelerator used"> |
 
 ## 🧠 How the interpolation works
 
