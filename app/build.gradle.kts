@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.mininxd.interpolate"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         resourceConfigurations += "en"
         ndk {
             // arm64 covers practically every NPU/GPU phone; x86_64 is for emulators.
@@ -82,7 +82,7 @@ kotlin {
 }
 
 base {
-    archivesName.set("Interpolate-v1.0")
+    archivesName.set("Interpolate-v1.1")
 }
 
 dependencies {

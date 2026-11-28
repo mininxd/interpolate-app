@@ -153,15 +153,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setMode(mode: InterpolationMode) {
+        if (_ui.value.mode != mode) dismissFinished()
         prefs.edit().putString(PREF_MODE, mode.name).apply()
         _ui.update { it.copy(mode = mode) }
     }
     fun setHighQuality(value: Boolean) {
+        if (_ui.value.highQuality != value) dismissFinished()
         prefs.edit().putBoolean(PREF_HIGH_QUALITY, value).apply()
         _ui.update { it.copy(highQuality = value) }
     }
-    fun setCodec(codec: OutputCodec) = _ui.update { it.copy(codec = codec) }
-    fun setTargetFps(fps: Int) = _ui.update { it.copy(targetFps = fps) }
+    fun setCodec(codec: OutputCodec) {
+        if (_ui.value.codec != codec) dismissFinished()
+        _ui.update { it.copy(codec = codec) }
+    }
+    fun setTargetFps(fps: Int) {
+        if (_ui.value.targetFps != fps) dismissFinished()
+        _ui.update { it.copy(targetFps = fps) }
+    }
+
+    /** Hide a finished job card without dropping the selected video. */
+    fun dismissFinished() {
+        dismiss()
+    }
 
     fun start() {
         val state = _ui.value

@@ -5,7 +5,7 @@
 **Turn any video into buttery-smooth 60, 90 or 120 fps — entirely on your phone, with GPU shaders or AI on the NPU.**
 
 [![Build](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml/badge.svg)](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-1.0-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
+[![Version](https://img.shields.io/badge/version-1.1-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
 [![minSdk](https://img.shields.io/badge/minSdk-29%20(Android%2010)-3DDC84?logo=android&logoColor=white)](#requirements)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
@@ -56,7 +56,7 @@ Measured on a 1280×720 synthetic test clip (30 → 60 fps on the emulator, PSNR
 
 ## 📸 Screenshots
 
-Real captures from v1.0 running on an Android 15 emulator (light theme, no dynamic color wallpaper). The emulator has no NPU and no OpenCL GPU, so the AI mode falls back to the CPU there.
+Real captures from Interpolate running on an Android 15 emulator (light theme, no dynamic color wallpaper). The emulator has no NPU and no OpenCL GPU, so the AI mode falls back to the CPU there.
 
 | Pick | Selected | GPU shader modes | AI modes |
 |:---:|:---:|:---:|:---:|
@@ -101,7 +101,7 @@ The shader modes use only OpenGL ES 2.0 and stock Android media APIs, so they ar
 ## 📥 Download
 
 - **Releases:** grab the APK from the [Releases page](https://github.com/mininxd/interpolate-app/releases) (published automatically for every `v*` tag).
-- **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.0-release`** artifact (a zip containing the APK and its SHA-256).
+- **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.1-release`** artifact (a zip containing the APK and its SHA-256).
 
 Install the APK on your device (allow installs from your browser/file manager when asked).
 
@@ -121,7 +121,7 @@ git clone https://github.com/mininxd/interpolate-app.git
 cd interpolate-app
 # JDK 17 and the Android SDK are required (ANDROID_HOME or local.properties: sdk.dir=...)
 ./gradlew assembleRelease
-# -> app/build/outputs/apk/release/Interpolate-v1.0-release.apk
+# -> app/build/outputs/apk/release/Interpolate-v1.1-release.apk
 ```
 
 Debug build (installs side by side with the release as `io.github.mininxd.interpolate.debug`):
@@ -133,7 +133,7 @@ Debug build (installs side by side with the release as `io.github.mininxd.interp
 CI does exactly the same in [`.github/workflows/build.yml`](.github/workflows/build.yml): JDK 17 + Gradle wrapper → `assembleRelease` → artifact upload, plus a GitHub Release when a `v*` tag is pushed:
 
 ```bash
-git tag v1.0 && git push origin v1.0
+git tag v1.1 && git push origin v1.1
 ```
 
 ## 🧰 Tech stack

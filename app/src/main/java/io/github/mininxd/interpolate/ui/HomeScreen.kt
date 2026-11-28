@@ -216,6 +216,7 @@ fun HomeScreen(viewModel: MainViewModel) {
                         onHighQuality = viewModel::setHighQuality,
                         onCodec = viewModel::setCodec,
                         onTargetFps = viewModel::setTargetFps,
+                        onSettingChanged = viewModel::dismissFinished,
                     )
                 }
                 item(key = "job") {
@@ -430,6 +431,7 @@ private fun OptionsCard(
     onHighQuality: (Boolean) -> Unit,
     onCodec: (OutputCodec) -> Unit,
     onTargetFps: (Int) -> Unit,
+    onSettingChanged: () -> Unit,
 ) {
     val plan = remember(codec, targetFps, sourceWidth, sourceHeight) {
         VideoInterpolator.planOutput(codec, sourceWidth, sourceHeight, targetFps)
@@ -461,7 +463,7 @@ private fun OptionsCard(
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
-            ModePicker(mode, modelsReady, lastBackend, highQuality, enabled, onMode, onHighQuality)
+            ModePicker(mode, modelsReady, lastBackend, highQuality, enabled, onMode, onHighQuality, onSettingChanged)
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.codec_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
@@ -531,6 +533,7 @@ private fun ModePicker(
     enabled: Boolean,
     onMode: (InterpolationMode) -> Unit,
     onHighQuality: (Boolean) -> Unit,
+    onSettingChanged: () -> Unit,
 ) {
     var family by rememberSaveable { mutableStateOf(mode.family) }
     ConnectedChoice(
@@ -540,7 +543,12 @@ private fun ModePicker(
         ),
         selected = family,
         enabled = enabled,
-        onSelect = { family = it },
+        onSelect = {
+            if (family != it) {
+                family = it
+                onSettingChanged()
+            }
+        },
     )
     Spacer(Modifier.height(6.dp))
     Text(
