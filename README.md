@@ -34,7 +34,11 @@
 
 ## 📸 Screenshots
 
-Coming soon.
+Real captures from v1.0 running on an Android 15 emulator (light theme, no dynamic color wallpaper).
+
+| Pick | Selected | Interpolating | Done |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/home.png" width="200" alt="Pick a video"> | <img src="docs/screenshots/selected.png" width="200" alt="Video selected"> | <img src="docs/screenshots/progress.png" width="200" alt="Interpolating"> | <img src="docs/screenshots/done.png" width="200" alt="Done"> |
 
 ## 🧠 How the interpolation works
 
@@ -154,6 +158,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
 - If the device encoder cannot handle the source resolution at 60 fps, the output is downscaled to the largest size it supports.
+- Audio encoder-priming samples with negative timestamps (common in AAC files) are dropped, since MP4 muxing does not accept them; they are silent.
 - Sources that are already ≥ 60 fps are resampled to exactly 60 fps (frames are dropped, not interpolated).
 
 ## 📄 License

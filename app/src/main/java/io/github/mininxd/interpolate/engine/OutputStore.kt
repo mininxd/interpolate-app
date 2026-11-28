@@ -36,7 +36,13 @@ object OutputStore {
     }
 
     fun outputName(sourceName: String): String {
-        val base = sourceName.substringBeforeLast('.').ifBlank { "video" }
-        return "${base}_60fps_${System.currentTimeMillis() / 1000}.mp4"
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val base = sourceName.substringBeforeLast('.')
+        // Photo Picker URIs expose numeric ids instead of real names; use a timestamped name then.
+        return if (base.isBlank() || base.all { it.isDigit() }) {
+            "Interpolate_${stamp}_60fps.mp4"
+        } else {
+            "${base}_60fps_$stamp.mp4"
+        }
     }
 }

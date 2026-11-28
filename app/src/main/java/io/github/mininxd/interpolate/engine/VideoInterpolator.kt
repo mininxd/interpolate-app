@@ -355,8 +355,15 @@ class VideoInterpolator(
             val ex = audio ?: return
             if (audioTrack < 0 || !started) return
             while (true) {
+                if (ex.sampleTrackIndex < 0) return // end of stream
                 val t = ex.sampleTime
-                if (t < 0 || t > untilUs) return
+                if (t > untilUs) return
+                if (t < 0) {
+                    // Encoder priming samples before the edit-list start (e.g. AAC): MP4 muxer
+                    // rejects negative timestamps, and they are silent anyway.
+                    ex.advance()
+                    continue
+                }
                 audioBuffer.clear()
                 val size = ex.readSampleData(audioBuffer, 0)
                 if (size < 0) return
