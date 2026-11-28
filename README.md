@@ -66,7 +66,7 @@ Everything uses OpenGL ES 2.0 and stock Android media APIs, so it is light on me
 
 ## 📥 Download
 
-- **Releases:** grab the signed APK from the [Releases page](https://github.com/mininxd/interpolate-app/releases) (published automatically for every `v*` tag).
+- **Releases:** grab the APK from the [Releases page](https://github.com/mininxd/interpolate-app/releases) (published automatically for every `v*` tag).
 - **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.0-release`** artifact (a zip containing the APK and its SHA-256).
 
 Install the APK on your device (allow installs from your browser/file manager when asked).
@@ -100,10 +100,6 @@ CI does exactly the same in [`.github/workflows/build.yml`](.github/workflows/bu
 ```bash
 git tag v1.0 && git push origin v1.0
 ```
-
-## 🔏 Signing
-
-The release APK is signed.
 
 ## 🧰 Tech stack
 
