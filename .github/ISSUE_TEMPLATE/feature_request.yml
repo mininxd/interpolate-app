@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest an idea or improvement for Interpolate.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Interpolate. Please search [existing issues](https://github.com/mininxd/interpolate-app/issues) first to avoid duplicates.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like?
+      description: A short description of the feature and the problem it would solve.
+      placeholder: I would like to… because…
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How you imagine this working in the app, if you have a preference.
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Mockups, links, or anything else that would help.
+    validations:
+      required: false

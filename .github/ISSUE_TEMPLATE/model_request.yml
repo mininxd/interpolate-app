@@ -1,0 +1,56 @@
+name: AI model request
+description: Suggest an on-device frame-interpolation model for Interpolate to support.
+title: "[Model]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to request an **on-device frame-interpolation** model (not upscaling, restoration, or a cloud API). Please search [existing issues](https://github.com/mininxd/interpolate-app/issues) first.
+
+        The app runs models through LiteRT on the NPU, GPU, or CPU. A TensorFlow Lite / LiteRT conversion, a compatible license, and a reasonably small memory footprint all help.
+  - type: input
+    id: model_name
+    attributes:
+      label: Model name
+      placeholder: e.g. RIFE 4.25, FILM, …
+    validations:
+      required: true
+  - type: input
+    id: repo
+    attributes:
+      label: Repository or paper
+      description: Link to the official repository, paper, or project page.
+      placeholder: https://
+    validations:
+      required: true
+  - type: input
+    id: license
+    attributes:
+      label: License
+      description: The license the model and weights are released under (for example MIT, Apache-2.0). Note any restrictions on use or redistribution.
+      placeholder: e.g. MIT
+    validations:
+      required: true
+  - type: input
+    id: weights
+    attributes:
+      label: Weights
+      description: Link to downloadable weights, ideally TensorFlow Lite / LiteRT. If only a PyTorch or TensorFlow checkpoint exists, say so and link it.
+      placeholder: https://
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why this model?
+      description: What it would add compared to the models already in the app (RIFE 4.25 Lite and FILM), and anything useful about size, speed, quality, or device support.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Input size, known conversions, related issues, or other notes.
+    validations:
+      required: false

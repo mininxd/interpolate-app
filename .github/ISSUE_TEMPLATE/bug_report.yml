@@ -1,0 +1,94 @@
+name: Bug report
+description: Something is not working as expected.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please search [existing issues](https://github.com/mininxd/interpolate-app/issues) first. Fill in as much as you can so the problem can be reproduced.
+  - type: input
+    id: device
+    attributes:
+      label: Device model
+      description: Phone or tablet model, for example Pixel 8 or Samsung Galaxy S24.
+      placeholder: e.g. Pixel 8
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version
+      description: Settings → About phone. API level is helpful if you know it.
+      placeholder: e.g. Android 15
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App version
+      description: Shown on the release you installed, or in the APK file name (for example 1.1).
+      placeholder: e.g. 1.1
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Interpolation mode
+      description: The mode selected when the problem happened. Include the quality or speed option if the mode has one.
+      options:
+        - Frame Duplication (Nearest-Neighbor)
+        - Frame Blending (Linear / Cross-Dissolve)
+        - Block Matching (MEMC / EPZS) — Standard
+        - Block Matching (MEMC / EPZS) — High quality
+        - Classical Optical Flow (Farneback / Lucas-Kanade / TV-L1)
+        - Phase-Based Interpolation
+        - Deep Optical Flow / Splatting (DAIN / Softmax Splatting)
+        - Intermediate Flow Estimation (IFNet / RIFE) — Fast
+        - Intermediate Flow Estimation (IFNet / RIFE) — Quality
+        - Diffusion / Transformer-Based Synthesis (FILM / EMA-VFI)
+        - Not sure / not applicable
+    validations:
+      required: true
+  - type: dropdown
+    id: target_fps
+    attributes:
+      label: Target frame rate
+      options:
+        - 60 fps
+        - 90 fps
+        - 120 fps
+        - Not sure / not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, starting from opening the app or picking a video.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead. Include any error message shown in the app.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Paste relevant logcat output, or drag in screenshots or a short screen recording. Remove any personal information before sharing.
+    validations:
+      required: false
