@@ -143,6 +143,7 @@ class VideoInterpolator(
                     isCancelled = isCancelled,
                 )
                 if (isCancelled()) throw CancellationException("Cancelled")
+                checkMemory(model)
                 ai = AiInterpolator.create(context, model, file) { backend ->
                     onProgress(InterpolationProgress(0f, 0, 0f, -1, Stage.PREPARING_MODEL, backend))
                 }
@@ -344,6 +345,23 @@ class VideoInterpolator(
             runCatching { audioExtractor?.release() }
             callbackThread.quitSafely()
             if (!success) output.delete()
+        }
+    }
+
+    /**
+     * Fails early with a clear message when the model clearly will not fit, instead of letting the
+     * system kill the process halfway through (which would also make WorkManager retry the job).
+     */
+    private fun checkMemory(model: io.github.mininxd.interpolate.engine.ai.AiModel) {
+        val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return
+        val info = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val needed = model.workingMemoryBytes + (300L shl 20)
+        if (info.availMem < needed) {
+            val mb = { b: Long -> (b shr 20).toString() }
+            throw IllegalStateException(
+                "${model.displayName} needs about ${mb(needed)} MB of free memory, but only ${mb(info.availMem)} MB is " +
+                    "available. Close other apps, or try RIFE or a GPU shader mode.",
+            )
         }
     }
 

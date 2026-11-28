@@ -38,7 +38,7 @@
 | **Optical flow** | GPU shaders | Dense sub-pixel pyramidal Lucas-Kanade (4 levels, 3 iterations each), vectors packed 16 bits per component into RGBA8. | ⚡⚡ | Experimental |
 | **RIFE Fast** | AI | [RIFE 4.25 Lite](https://github.com/hzwer/Practical-RIFE) once per frame pair at the halfway point; other in-between frames fade toward it, so 90/120 fps are only partly AI. | 🐢 | Experimental |
 | **RIFE** | AI | RIFE 4.25 Lite applied recursively (bisection on a 1/8 grid) to reach each output time. Up to 7 network runs per pair. | 🐢🐢 | Experimental |
-| **FILM** | AI | [FILM](https://github.com/google-research/frame-interpolation) once per output frame at the exact time. Usually falls back to the CPU. | 🐢🐢🐢 | Experimental |
+| **FILM** | AI | [FILM](https://github.com/google-research/frame-interpolation) once per output frame at the exact time. Usually falls back to the CPU and needs about 3 GB of free memory (the app checks before starting). | 🐢🐢🐢 | Experimental |
 
 **About the AI modes**
 

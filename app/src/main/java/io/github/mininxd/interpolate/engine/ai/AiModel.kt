@@ -13,6 +13,8 @@ enum class AiModel(
     val inputWidth: Int,
     val inputHeight: Int,
     val license: String,
+    /** Approximate peak memory of one CPU inference, measured with LiteRT's XNNPACK backend. */
+    val workingMemoryBytes: Long,
 ) {
     RIFE(
         displayName = "RIFE 4.25 Lite",
@@ -23,6 +25,7 @@ enum class AiModel(
         inputWidth = 768,
         inputHeight = 640,
         license = "MIT",
+        workingMemoryBytes = 650L shl 20,
     ),
     FILM(
         displayName = "FILM",
@@ -34,6 +37,7 @@ enum class AiModel(
         inputWidth = 512,
         inputHeight = 512,
         license = "Apache-2.0",
+        workingMemoryBytes = 2600L shl 20,
     ),
 }
 

@@ -27,7 +27,7 @@
     <string name="mode_rife">RIFE</string>
     <string name="mode_rife_desc">RIFE 4.25 Lite applied recursively to reach each output time in 1/8 steps. Up to 7 network runs per frame pair, so it is much slower.</string>
     <string name="mode_film">FILM</string>
-    <string name="mode_film_desc">FILM runs once per output frame at the exact time. Highest AI quality, but very slow, and it usually falls back to the CPU.</string>
+    <string name="mode_film_desc">FILM runs once per output frame at the exact time. Very slow, usually falls back to the CPU, and needs about 3 GB of free memory.</string>
     <string name="experimental">Experimental</string>
     <string name="recommended">Recommended</string>
     <string name="ai_resolution_note">The network works on a %1$d×%2$d copy of each frame. Full-resolution detail is added back from the GPU motion warp.</string>
