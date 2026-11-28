@@ -1,6 +1,7 @@
 package io.github.mininxd.interpolate.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaFormat
@@ -13,6 +14,7 @@ import androidx.work.WorkManager
 import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.VideoInfo
 import io.github.mininxd.interpolate.engine.VideoInterpolator
 import io.github.mininxd.interpolate.engine.VideoProbe
@@ -32,7 +34,18 @@ sealed interface JobState {
     data object Idle : JobState
     data object Queued : JobState
     data class Running(val progress: Float, val renderFps: Float, val etaSeconds: Long) : JobState
-    data class Done(val output: Uri, val width: Int, val height: Int, val audioSkipped: Boolean) : JobState
+    data class Done(
+        val output: Uri,
+        val width: Int,
+        val height: Int,
+        val sourceWidth: Int,
+        val sourceHeight: Int,
+        val targetFps: Int,
+        val audioSkipped: Boolean,
+    ) : JobState {
+        val downscaled: Boolean
+            get() = width < sourceWidth * 0.95 || height < sourceHeight * 0.95
+    }
     data class Failed(val message: String) : JobState
     data object Cancelled : JobState
 }
@@ -44,15 +57,19 @@ data class UiState(
     val probeError: String? = null,
     val mode: InterpolationMode = InterpolationMode.MOTION,
     val codec: OutputCodec = OutputCodec.AVC,
+    val targetFps: Int = TargetFps.DEFAULT,
     val hevcAvailable: Boolean = false,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
-    /** Set after the user dismisses a finished/failed job so the card disappears. */
-    private val dismissedJob = MutableStateFlow<java.util.UUID?>(null)
+    /** Persisted so a finished WorkManager job is not shown again after reset or process restore. */
+    private val dismissedJob = MutableStateFlow(
+        prefs.getString(PREF_DISMISSED_JOB, null)?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() },
+    )
 
     private var lastJobId: java.util.UUID? = null
 
@@ -91,16 +108,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setMode(mode: InterpolationMode) = _ui.update { it.copy(mode = mode) }
     fun setCodec(codec: OutputCodec) = _ui.update { it.copy(codec = codec) }
+    fun setTargetFps(fps: Int) = _ui.update { it.copy(targetFps = fps) }
 
     fun start() {
         val state = _ui.value
         val video = state.video ?: return
-        dismissedJob.value = null
+        rememberDismissed(null)
         InterpolateWorker.enqueue(
             getApplication(),
             video.uri,
             video.name,
-            InterpolationOptions(mode = state.mode, codec = state.codec),
+            InterpolationOptions(mode = state.mode, codec = state.codec, targetFps = state.targetFps),
         )
     }
 
@@ -111,13 +129,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val id = lastJobId ?: return
         val current = job.value
         if (current is JobState.Done || current is JobState.Failed || current is JobState.Cancelled) {
-            dismissedJob.value = id
+            rememberDismissed(id)
         }
+    }
+
+    private fun rememberDismissed(id: java.util.UUID?) {
+        dismissedJob.value = id
+        prefs.edit().apply {
+            if (id == null) remove(PREF_DISMISSED_JOB) else putString(PREF_DISMISSED_JOB, id.toString())
+        }.apply()
     }
 
     fun reset() {
         dismiss()
         _ui.update { it.copy(video = null, thumbnail = null, probeError = null) }
+    }
+
+    private companion object {
+        const val PREFS = "interpolate"
+        const val PREF_DISMISSED_JOB = "dismissed_job"
     }
 }
 
@@ -137,6 +167,9 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             output = it.toUri(),
             width = outputData.getInt(InterpolateWorker.KEY_OUT_WIDTH, 0),
             height = outputData.getInt(InterpolateWorker.KEY_OUT_HEIGHT, 0),
+            sourceWidth = outputData.getInt(InterpolateWorker.KEY_SRC_WIDTH, 0),
+            sourceHeight = outputData.getInt(InterpolateWorker.KEY_SRC_HEIGHT, 0),
+            targetFps = outputData.getInt(InterpolateWorker.KEY_TARGET_FPS, TargetFps.DEFAULT),
             audioSkipped = outputData.getBoolean(InterpolateWorker.KEY_AUDIO_SKIPPED, false),
         )
     } ?: JobState.Failed("No output")

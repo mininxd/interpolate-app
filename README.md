@@ -2,7 +2,7 @@
 
 # 🎞️ Interpolate
 
-**Turn any video into buttery-smooth 60 fps — entirely on your phone.**
+**Turn any video into buttery-smooth 60, 90 or 120 fps — entirely on your phone.**
 
 [![Build](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml/badge.svg)](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml)
 [![Version](https://img.shields.io/badge/version-1.0-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
@@ -13,13 +13,13 @@
 
 </div>
 
-> 🇮🇩 **Ringkasan:** Interpolate adalah aplikasi Android (Jetpack Compose + Material 3 Expressive) yang mengubah video apa pun menjadi 60 fps langsung di perangkat. Frame sisipan dibuat di GPU (OpenGL ES) dengan estimasi gerak ringan, lalu di-encode ulang memakai encoder hardware. Audio asli disalin tanpa encode ulang, dan hasilnya tersimpan di `Movies/Interpolate`. Tanpa FFmpeg, tanpa internet, tanpa akun.
+> 🇮🇩 **Ringkasan:** Interpolate adalah aplikasi Android (Jetpack Compose + Material 3 Expressive, antarmuka berbahasa Inggris) yang mengubah video apa pun menjadi 60, 90, atau 120 fps langsung di perangkat. Frame sisipan dibuat di GPU (OpenGL ES) dengan estimasi gerak ringan, lalu di-encode ulang memakai encoder hardware. Audio asli disalin tanpa encode ulang, dan hasilnya tersimpan di `Movies/Interpolate`. Tanpa FFmpeg, tanpa internet, tanpa akun.
 
 ---
 
 ## ✨ Features
 
-- **60 fps output from any frame rate** — 24, 25, 30, 50 fps or variable-frame-rate phone recordings are retimed onto a constant 60 fps grid.
+- **60, 90 or 120 fps output** — pick the target in the app. 24, 25, 30, 50 fps or variable-frame-rate phone recordings are retimed onto a constant frame-rate grid.
 - **Two interpolation modes**
   - **Motion** — GPU block-matching motion estimation + motion-compensated warping, with automatic fallback to blending where the warp is unreliable (occlusions, scene cuts).
   - **Blend** — classic frame blending; the lightest option for older devices.
@@ -30,7 +30,7 @@
 - **Saved to `Movies/Interpolate`** via MediaStore, then open or share it straight from the app.
 - **Pick from the Photo Picker or any file provider** (SAF), or share a video *to* Interpolate from another app.
 - **Material 3 Expressive UI** — `MaterialExpressiveTheme`, expressive motion scheme, `LargeFlexibleTopAppBar`, `ContainedLoadingIndicator`, `LinearWavyProgressIndicator`, connected `ToggleButton` groups, shape-morphing buttons and `MaterialShapes`. Dynamic color on Android 12+, light & dark themes, themed (monochrome) adaptive icon.
-- English and Bahasa Indonesia UI.
+- English-only UI (the app is locked to the `en` locale).
 
 ## 📸 Screenshots
 
@@ -54,17 +54,17 @@ flowchart LR
     G --> H[3×3 vector smoothing]
     E --> I[Composite shader<br/>warp prev & next to time t,<br/>blend, occlusion fallback]
     H --> I
-    I -->|EGL window surface<br/>eglPresentationTimeANDROID| J[MediaCodec encoder<br/>H.264 / HEVC, 60 fps]
+    I -->|EGL window surface<br/>eglPresentationTimeANDROID| J[MediaCodec encoder<br/>H.264 / HEVC, 60 / 90 / 120 fps]
     J --> M[MediaMuxer MP4]
     M --> N[MediaStore<br/>Movies/Interpolate]
 ```
 
 1. **Decode to the GPU.** The hardware decoder renders straight into a `SurfaceTexture`, so frames never touch the CPU.
 2. **Keep two frames.** Each decoded frame is copied into a two-slot RGBA ring (`prev`, `next`) together with its presentation timestamp (PTS).
-3. **Constant 60 fps clock.** Output timestamps are `t₀ + k / 60 s`. For every output time between `prev.pts` and `next.pts`, the phase `α = (t − prev) / (next − prev)` is computed from the *real* PTS values, so variable-frame-rate input comes out smooth and constant-rate.
+3. **Constant output clock.** Output timestamps are `t₀ + k / targetFps`. For every output time between `prev.pts` and `next.pts`, the phase `α = (t − prev) / (next − prev)` is computed from the *real* PTS values, so variable-frame-rate input comes out smooth and constant-rate.
 4. **Lightweight motion estimation** (Motion mode, once per source frame pair): both frames are reduced to 1/8-resolution luma, then a fragment shader does an exhaustive ±5-texel search (≈ ±40 px at full resolution) with a 5-tap SAD and a small bias towards short vectors. A second pass smooths the vector field, weighting reliable vectors more.
 5. **Synthesis.** The composite shader samples `prev` at `p + α·d` and `next` at `p − (1−α)·d`, blends them by `α`, and where the two warped samples disagree it smoothly falls back to a plain cross-fade, which hides artefacts at occlusions and scene cuts.
-6. **Encode & mux.** The result is drawn into the encoder's input surface with `eglPresentationTimeANDROID`; the hardware encoder produces H.264/HEVC at 60 fps, and `MediaMuxer` interleaves it with the untouched original audio. The finished MP4 is published to `Movies/Interpolate`.
+6. **Encode & mux.** The result is drawn into the encoder's input surface with `eglPresentationTimeANDROID`; the hardware encoder produces H.264/HEVC at the chosen frame rate, and `MediaMuxer` interleaves it with the untouched original audio. The finished MP4 is published to `Movies/Interpolate`.
 
 Everything uses OpenGL ES 2.0 and stock Android media APIs, so it is light on memory and battery and works on practically every Android 10+ device.
 
@@ -142,7 +142,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 ├── MainActivity.kt            # entry point, share-target handling
 ├── InterpolateApp.kt          # notification channel
 ├── engine/
-│   ├── VideoInterpolator.kt   # decode → GL → encode → mux pipeline, 60 fps retiming
+│   ├── VideoInterpolator.kt   # decode → GL → encode → mux pipeline, 60/90/120 fps retiming
 │   ├── FrameRenderer.kt       # GL passes: copy, luma, motion search, smoothing, composite
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
 │   ├── EglCore.kt / GlUtil.kt # EGL + GL helpers
@@ -157,9 +157,9 @@ app/src/main/java/io/github/mininxd/interpolate/
 - Interpolation quality is that of a fast block-matching method: very fast motion (> ~40 px per source frame), thin repeating patterns or heavy motion blur can produce soft or ghosted in-between frames.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
-- If the device encoder cannot handle the source resolution at 60 fps, the output is downscaled to the largest size it supports.
+- If the device encoder cannot handle the source resolution at the chosen frame rate, the output is downscaled to the largest size it supports, and the app tells you before and after the job.
 - Audio encoder-priming samples with negative timestamps (common in AAC files) are dropped, since MP4 muxing does not accept them; they are silent.
-- Sources that are already ≥ 60 fps are resampled to exactly 60 fps (frames are dropped, not interpolated).
+- Sources that are already at or above the chosen frame rate are resampled to exactly that rate (frames are dropped, not interpolated).
 
 ## 📄 License
 

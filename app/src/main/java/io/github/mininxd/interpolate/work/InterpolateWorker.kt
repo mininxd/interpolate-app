@@ -19,6 +19,7 @@ import io.github.mininxd.interpolate.R
 import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.OutputStore
 import io.github.mininxd.interpolate.engine.VideoInterpolator
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,7 @@ import kotlin.coroutines.cancellation.CancellationException
 class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     private var lastNotify = 0L
+    private var targetFps = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT)
 
     override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(0, indeterminate = true)
 
@@ -38,7 +40,9 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         val options = InterpolationOptions(
             mode = runCatching { InterpolationMode.valueOf(inputData.getString(KEY_MODE)!!) }.getOrDefault(InterpolationMode.MOTION),
             codec = runCatching { OutputCodec.valueOf(inputData.getString(KEY_CODEC)!!) }.getOrDefault(OutputCodec.AVC),
+            targetFps = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT),
         )
+        targetFps = options.targetFps
 
         runCatching { setForeground(foregroundInfo(0, indeterminate = true)) }
 
@@ -68,12 +72,15 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                     isCancelled = { isStopped },
                 ).run()
             }
-            val outUri: Uri = OutputStore.publish(applicationContext, tmp, OutputStore.outputName(name))
+            val outUri: Uri = OutputStore.publish(applicationContext, tmp, OutputStore.outputName(name, result.targetFps))
             Result.success(
                 workDataOf(
                     KEY_OUTPUT to outUri.toString(),
                     KEY_OUT_WIDTH to result.width,
                     KEY_OUT_HEIGHT to result.height,
+                    KEY_SRC_WIDTH to result.sourceWidth,
+                    KEY_SRC_HEIGHT to result.sourceHeight,
+                    KEY_TARGET_FPS to result.targetFps,
                     KEY_FRAMES to result.frames,
                     KEY_AUDIO_SKIPPED to (result.hadAudio && !result.audioCopied),
                 ),
@@ -92,8 +99,11 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         val cancel = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
         val notification: Notification = NotificationCompat.Builder(applicationContext, InterpolateApp.CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(applicationContext.getString(R.string.notif_title))
-            .setContentText(if (indeterminate) applicationContext.getString(R.string.queued) else "$percent%")
+            .setContentTitle(applicationContext.getString(R.string.notif_title, targetFps))
+            .setContentText(
+                if (indeterminate) applicationContext.getString(R.string.queued)
+                else applicationContext.getString(R.string.notif_progress, percent, targetFps),
+            )
             .setProgress(100, percent, indeterminate)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -114,6 +124,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_NAME = "name"
         const val KEY_MODE = "mode"
         const val KEY_CODEC = "codec"
+        const val KEY_TARGET_FPS = "target_fps"
         const val KEY_PROGRESS = "progress"
         const val KEY_RENDER_FPS = "render_fps"
         const val KEY_ETA = "eta"
@@ -121,6 +132,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_OUTPUT = "output"
         const val KEY_OUT_WIDTH = "out_w"
         const val KEY_OUT_HEIGHT = "out_h"
+        const val KEY_SRC_WIDTH = "src_w"
+        const val KEY_SRC_HEIGHT = "src_h"
         const val KEY_AUDIO_SKIPPED = "audio_skipped"
         const val KEY_ERROR = "error"
         private const val NOTIFICATION_ID = 6060
@@ -133,6 +146,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                         KEY_NAME to name,
                         KEY_MODE to options.mode.name,
                         KEY_CODEC to options.codec.name,
+                        KEY_TARGET_FPS to options.targetFps,
                     ),
                 )
                 .build()

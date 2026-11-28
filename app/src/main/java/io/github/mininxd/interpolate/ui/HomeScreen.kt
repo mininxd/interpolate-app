@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,7 +76,6 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -94,7 +94,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mininxd.interpolate.R
 import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.VideoInfo
+import io.github.mininxd.interpolate.engine.VideoInterpolator
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -123,6 +125,16 @@ fun HomeScreen(viewModel: MainViewModel) {
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val busy = job is JobState.Queued || job is JobState.Running
+
+    val interceptBack = busy ||
+        job is JobState.Done || job is JobState.Failed || job is JobState.Cancelled ||
+        (job is JobState.Idle && ui.video != null)
+    BackHandler(enabled = interceptBack) {
+        when (job) {
+            is JobState.Done, is JobState.Failed, JobState.Cancelled, JobState.Idle -> viewModel.reset()
+            is JobState.Queued, is JobState.Running -> Unit // stay on the progress screen; use Cancel to stop
+        }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -168,7 +180,7 @@ fun HomeScreen(viewModel: MainViewModel) {
                         0 -> LoadingCard()
                         1 -> PickCard(ui.probeError, pickFromGallery, pickFromFiles)
                         else -> if (video != null) {
-                            VideoCard(video, ui.thumbnail, enabled = !busy, onChange = pickFromGallery, onClear = viewModel::reset)
+                            VideoCard(video, ui.thumbnail, ui.targetFps, enabled = !busy, onChange = pickFromGallery, onClear = viewModel::reset)
                         }
                     }
                 }
@@ -179,18 +191,22 @@ fun HomeScreen(viewModel: MainViewModel) {
                     OptionsCard(
                         mode = ui.mode,
                         codec = ui.codec,
+                        targetFps = ui.targetFps,
+                        sourceWidth = ui.video!!.width,
+                        sourceHeight = ui.video!!.height,
                         hevcAvailable = ui.hevcAvailable,
                         enabled = !busy,
                         onMode = viewModel::setMode,
                         onCodec = viewModel::setCodec,
+                        onTargetFps = viewModel::setTargetFps,
                     )
                 }
                 item(key = "job") {
                     Box(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
                         when (val j = job) {
-                            JobState.Idle -> StartButton(onClick = start)
-                            JobState.Queued -> ProgressCard(null, 0f, -1, viewModel::cancel)
-                            is JobState.Running -> ProgressCard(j.progress, j.renderFps, j.etaSeconds, viewModel::cancel)
+                            JobState.Idle -> StartButton(ui.targetFps, onClick = start)
+                            JobState.Queued -> ProgressCard(ui.targetFps, null, 0f, -1, viewModel::cancel)
+                            is JobState.Running -> ProgressCard(ui.targetFps, j.progress, j.renderFps, j.etaSeconds, viewModel::cancel)
                             is JobState.Done -> DoneCard(
                                 j,
                                 onOpen = { openVideo(context, j.output) },
@@ -302,6 +318,7 @@ private fun PickCard(error: String?, onGallery: () -> Unit, onFiles: () -> Unit)
 private fun VideoCard(
     video: VideoInfo,
     thumbnail: android.graphics.Bitmap?,
+    targetFps: Int,
     enabled: Boolean,
     onChange: () -> Unit,
     onClear: () -> Unit,
@@ -338,7 +355,7 @@ private fun VideoCard(
                 contentColor = MaterialTheme.colorScheme.onPrimary,
             ) {
                 Text(
-                    "${video.fps?.let { formatFps(it) } ?: "?"} → 60 fps",
+                    "${video.fps?.let { formatFps(it) } ?: "?"} → $targetFps fps",
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -382,17 +399,43 @@ private fun InfoChip(icon: ImageVector, label: String) {
 private fun OptionsCard(
     mode: InterpolationMode,
     codec: OutputCodec,
+    targetFps: Int,
+    sourceWidth: Int,
+    sourceHeight: Int,
     hevcAvailable: Boolean,
     enabled: Boolean,
     onMode: (InterpolationMode) -> Unit,
     onCodec: (OutputCodec) -> Unit,
+    onTargetFps: (Int) -> Unit,
 ) {
+    val plan = remember(codec, targetFps, sourceWidth, sourceHeight) {
+        VideoInterpolator.planOutput(codec, sourceWidth, sourceHeight, targetFps)
+    }
+    val willDownscale = plan != null && (plan.width < sourceWidth * 0.95 || plan.height < sourceHeight * 0.95)
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
     ) {
         Column(Modifier.padding(20.dp)) {
+            Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(10.dp))
+            ConnectedChoice(
+                options = TargetFps.OPTIONS.map { it to stringResource(R.string.fps_option, it) },
+                selected = targetFps,
+                enabled = enabled,
+                onSelect = onTargetFps,
+            )
+            if (willDownscale && plan != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringResource(R.string.fps_downscale_preview, plan.width, plan.height, targetFps),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
             ConnectedChoice(
@@ -466,7 +509,7 @@ private fun <T> ConnectedChoice(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StartButton(onClick: () -> Unit) {
+private fun StartButton(targetFps: Int, onClick: () -> Unit) {
     val height = ButtonDefaults.LargeContainerHeight
     Button(
         onClick = onClick,
@@ -476,13 +519,13 @@ private fun StartButton(onClick: () -> Unit) {
     ) {
         Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(ButtonDefaults.iconSizeFor(height)))
         Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
-        Text(stringResource(R.string.start), style = ButtonDefaults.textStyleFor(height))
+        Text(stringResource(R.string.start, targetFps), style = ButtonDefaults.textStyleFor(height))
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ProgressCard(progress: Float?, renderFps: Float, etaSeconds: Long, onCancel: () -> Unit) {
+private fun ProgressCard(targetFps: Int, progress: Float?, renderFps: Float, etaSeconds: Long, onCancel: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -496,7 +539,7 @@ private fun ProgressCard(progress: Float?, renderFps: Float, etaSeconds: Long, o
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                if (progress == null) stringResource(R.string.queued) else stringResource(R.string.working),
+                if (progress == null) stringResource(R.string.queued) else stringResource(R.string.working, targetFps),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
@@ -552,17 +595,27 @@ private fun DoneCard(done: JobState.Done, onOpen: () -> Unit, onShare: () -> Uni
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                stringResource(R.string.done_title),
+                stringResource(R.string.done_title, done.targetFps),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                 textAlign = TextAlign.Center,
             )
             Text(
-                stringResource(R.string.done_body) + if (done.width > 0) " · ${done.width}×${done.height} · 60 fps" else "",
+                if (done.width > 0) stringResource(R.string.done_meta, done.width, done.height, done.targetFps)
+                else stringResource(R.string.done_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                 textAlign = TextAlign.Center,
             )
+            if (done.downscaled) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringResource(R.string.done_downscaled, done.width, done.height, done.targetFps),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    textAlign = TextAlign.Center,
+                )
+            }
             if (done.audioSkipped) {
                 Spacer(Modifier.height(6.dp))
                 Text(

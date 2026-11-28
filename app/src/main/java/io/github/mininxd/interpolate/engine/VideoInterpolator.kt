@@ -27,10 +27,17 @@ enum class OutputCodec(val mime: String) {
     HEVC(MediaFormat.MIMETYPE_VIDEO_HEVC),
 }
 
+object TargetFps {
+    val OPTIONS = listOf(60, 90, 120)
+    const val DEFAULT = 60
+}
+
+data class EncoderPlan(val mime: String, val width: Int, val height: Int)
+
 data class InterpolationOptions(
     val mode: InterpolationMode = InterpolationMode.MOTION,
     val codec: OutputCodec = OutputCodec.AVC,
-    val targetFps: Int = 60,
+    val targetFps: Int = TargetFps.DEFAULT,
 )
 
 data class InterpolationProgress(
@@ -43,11 +50,18 @@ data class InterpolationProgress(
 data class InterpolationResult(
     val width: Int,
     val height: Int,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val targetFps: Int,
     val frames: Int,
     val durationUs: Long,
     val audioCopied: Boolean,
     val hadAudio: Boolean,
-)
+) {
+    /** True when the encoder had to shrink the frame to keep the requested frame rate. */
+    val downscaled: Boolean
+        get() = width < sourceWidth * 0.95 || height < sourceHeight * 0.95
+}
 
 /**
  * Hardware-only interpolation pipeline:
@@ -272,6 +286,9 @@ class VideoInterpolator(
             return InterpolationResult(
                 width = outW,
                 height = outH,
+                sourceWidth = srcW,
+                sourceHeight = srcH,
+                targetFps = options.targetFps,
                 frames = framesWritten,
                 durationUs = (endPts - firstPts),
                 audioCopied = state.audioTrack >= 0,
@@ -413,6 +430,22 @@ class VideoInterpolator(
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
                 info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
             }
+
+        /**
+         * Predicts the output size/mime the encoder will actually use at [fps].
+         * Falls back to H.264 if the preferred codec cannot handle the request.
+         */
+        fun planOutput(codec: OutputCodec, width: Int, height: Int, fps: Int): EncoderPlan? {
+            pickEncoder(codec.mime, width, height, fps)?.let { (_, size) ->
+                return EncoderPlan(codec.mime, size.first, size.second)
+            }
+            if (codec != OutputCodec.AVC) {
+                pickEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, width, height, fps)?.let { (_, size) ->
+                    return EncoderPlan(MediaFormat.MIMETYPE_VIDEO_AVC, size.first, size.second)
+                }
+            }
+            return null
+        }
 
         /**
          * Finds an encoder (hardware first) and the largest size ≤ source it supports at [fps].

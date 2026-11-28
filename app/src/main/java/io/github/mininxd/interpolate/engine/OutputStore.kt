@@ -35,14 +35,15 @@ object OutputStore {
         }
     }
 
-    fun outputName(sourceName: String): String {
+    fun outputName(sourceName: String, fps: Int): String {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val tag = "${fps}fps"
         val base = sourceName.substringBeforeLast('.')
         // Photo Picker URIs expose numeric ids instead of real names; use a timestamped name then.
         return if (base.isBlank() || base.all { it.isDigit() }) {
-            "Interpolate_${stamp}_60fps.mp4"
+            "Interpolate_${stamp}_$tag.mp4"
         } else {
-            "${base}_60fps_$stamp.mp4"
+            "${base}_${tag}_$stamp.mp4"
         }
     }
 }
