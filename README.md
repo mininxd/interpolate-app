@@ -108,7 +108,7 @@ git tag v1.0 && git push origin v1.0
 | Language | Kotlin (AGP built-in Kotlin) | 2.4.21 |
 | Build | Android Gradle Plugin · Gradle | 9.5.3 · 9.9.3 |
 | UI | Jetpack Compose BOM | 2026.11.01 |
-| Design | Material 3 (Expressive APIs) | 1.5.0 |
+| Components | Material 3 (Expressive APIs) | 1.5.0 |
 | Background work | WorkManager | 2.12.0 |
 | Activity / Lifecycle | activity-compose · lifecycle | 1.13.0 · 2.11.1 |
 | Media | MediaExtractor, MediaCodec, MediaMuxer, MediaStore | platform |
