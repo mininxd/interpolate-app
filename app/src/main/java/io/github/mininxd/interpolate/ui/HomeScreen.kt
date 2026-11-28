@@ -1,0 +1,684 @@
+package io.github.mininxd.interpolate.ui
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SlowMotionVideo
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.toShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.mininxd.interpolate.R
+import io.github.mininxd.interpolate.engine.InterpolationMode
+import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.VideoInfo
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun HomeScreen(viewModel: MainViewModel) {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val job by viewModel.job.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let(viewModel::select)
+    }
+    val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::select)
+    }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    val pickFromGallery = {
+        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+    }
+    val pickFromFiles = { openDocument.launch(arrayOf("video/*")) }
+    val start = {
+        if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        viewModel.start()
+    }
+
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val busy = job is JobState.Queued || job is JobState.Running
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            LargeFlexibleTopAppBar(
+                title = { Text(stringResource(R.string.app_name)) },
+                subtitle = { Text(stringResource(R.string.subtitle)) },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp,
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 32.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "source") {
+                val video = ui.video
+                val motion = MaterialTheme.motionScheme
+                AnimatedContent(
+                    targetState = when {
+                        ui.loading -> 0
+                        video == null -> 1
+                        else -> 2
+                    },
+                    transitionSpec = {
+                        (fadeIn(motion.defaultEffectsSpec()) +
+                            scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f))
+                            .togetherWith(fadeOut(motion.fastEffectsSpec()))
+                    },
+                    label = "source",
+                ) { target ->
+                    when (target) {
+                        0 -> LoadingCard()
+                        1 -> PickCard(ui.probeError, pickFromGallery, pickFromFiles)
+                        else -> if (video != null) {
+                            VideoCard(video, ui.thumbnail, enabled = !busy, onChange = pickFromGallery, onClear = viewModel::reset)
+                        }
+                    }
+                }
+            }
+
+            if (ui.video != null) {
+                item(key = "options") {
+                    OptionsCard(
+                        mode = ui.mode,
+                        codec = ui.codec,
+                        hevcAvailable = ui.hevcAvailable,
+                        enabled = !busy,
+                        onMode = viewModel::setMode,
+                        onCodec = viewModel::setCodec,
+                    )
+                }
+                item(key = "job") {
+                    Box(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
+                        when (val j = job) {
+                            JobState.Idle -> StartButton(onClick = start)
+                            JobState.Queued -> ProgressCard(null, 0f, -1, viewModel::cancel)
+                            is JobState.Running -> ProgressCard(j.progress, j.renderFps, j.etaSeconds, viewModel::cancel)
+                            is JobState.Done -> DoneCard(
+                                j,
+                                onOpen = { openVideo(context, j.output) },
+                                onShare = { shareVideo(context, j.output) },
+                                onAgain = viewModel::reset,
+                            )
+                            is JobState.Failed -> MessageCard(
+                                icon = Icons.Rounded.ErrorOutline,
+                                title = stringResource(R.string.failed_title),
+                                body = j.message,
+                                action = stringResource(R.string.retry),
+                                onAction = start,
+                            )
+                            JobState.Cancelled -> MessageCard(
+                                icon = Icons.Rounded.Close,
+                                title = stringResource(R.string.cancelled_title),
+                                body = null,
+                                action = stringResource(R.string.retry),
+                                onAction = start,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "how") { HowItWorksCard() }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun LoadingCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth().height(220.dp),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(64.dp)) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PickCard(error: String?, onGallery: () -> Unit, onFiles: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(120.dp)
+                    .clip(MaterialShapes.Cookie9Sided.toShape())
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.SlowMotionVideo,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(56.dp),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                stringResource(R.string.pick_title),
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.pick_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (error != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(24.dp))
+            Button(
+                onClick = onGallery,
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight),
+                contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
+            ) {
+                Icon(Icons.Rounded.VideoLibrary, null, Modifier.size(ButtonDefaults.iconSizeFor(ButtonDefaults.MediumContainerHeight)))
+                Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(ButtonDefaults.MediumContainerHeight)))
+                Text(stringResource(R.string.pick_gallery), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onFiles, shapes = ButtonDefaults.shapes(), modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.FolderOpen, null, Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text(stringResource(R.string.pick_files))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun VideoCard(
+    video: VideoInfo,
+    thumbnail: android.graphics.Bitmap?,
+    enabled: Boolean,
+    onChange: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val context = LocalContext.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(8.dp)
+                .aspectRatio(16f / 9f)
+                .clip(MaterialTheme.shapes.large)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (thumbnail != null) {
+                Image(
+                    bitmap = remember(thumbnail) { thumbnail.asImageBitmap() },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(Icons.Rounded.Movie, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Surface(
+                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
+                shape = MaterialShapes.Pill.toShape(),
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
+                Text(
+                    "${video.fps?.let { formatFps(it) } ?: "?"} → 60 fps",
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp, top = 8.dp)) {
+            Text(video.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                InfoChip(Icons.Rounded.Layers, "${video.displayWidth}×${video.displayHeight}")
+                InfoChip(Icons.Rounded.Speed, video.fps?.let { "${formatFps(it)} fps" } ?: stringResource(R.string.unknown))
+                InfoChip(Icons.Rounded.PlayArrow, formatDuration(video.durationUs / 1_000_000))
+                if (video.sizeBytes > 0) InfoChip(Icons.Rounded.Info, Formatter.formatShortFileSize(context, video.sizeBytes))
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                FilledTonalButton(onClick = onChange, enabled = enabled, shapes = ButtonDefaults.shapes()) {
+                    Icon(Icons.Rounded.VideoLibrary, null, Modifier.size(ButtonDefaults.IconSize))
+                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                    Text(stringResource(R.string.change_video))
+                }
+                OutlinedButton(onClick = onClear, enabled = enabled, shapes = ButtonDefaults.shapes()) {
+                    Icon(Icons.Rounded.Close, null, Modifier.size(ButtonDefaults.IconSize))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoChip(icon: ImageVector, label: String) {
+    AssistChip(
+        onClick = {},
+        label = { Text(label) },
+        leadingIcon = { Icon(icon, null, Modifier.size(AssistChipDefaults.IconSize)) },
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun OptionsCard(
+    mode: InterpolationMode,
+    codec: OutputCodec,
+    hevcAvailable: Boolean,
+    enabled: Boolean,
+    onMode: (InterpolationMode) -> Unit,
+    onCodec: (OutputCodec) -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Text(stringResource(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(10.dp))
+            ConnectedChoice(
+                options = listOf(
+                    InterpolationMode.MOTION to stringResource(R.string.mode_motion),
+                    InterpolationMode.BLEND to stringResource(R.string.mode_blend),
+                ),
+                selected = mode,
+                enabled = enabled,
+                onSelect = onMode,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(if (mode == InterpolationMode.MOTION) R.string.mode_motion_desc else R.string.mode_blend_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(18.dp))
+            Text(stringResource(R.string.codec_title), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(10.dp))
+            ConnectedChoice(
+                options = buildList {
+                    add(OutputCodec.AVC to stringResource(R.string.codec_avc))
+                    if (hevcAvailable) add(OutputCodec.HEVC to stringResource(R.string.codec_hevc))
+                },
+                selected = codec,
+                enabled = enabled,
+                onSelect = onCodec,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(if (codec == OutputCodec.AVC) R.string.codec_avc_desc else R.string.codec_hevc_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Material 3 Expressive connected button group built from [ToggleButton]s. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun <T> ConnectedChoice(
+    options: List<Pair<T, String>>,
+    selected: T,
+    enabled: Boolean,
+    onSelect: (T) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+    ) {
+        options.forEachIndexed { index, (value, label) ->
+            ToggleButton(
+                checked = value == selected,
+                onCheckedChange = { onSelect(value) },
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                shapes = when {
+                    options.size == 1 -> ButtonGroupDefaults.connectedMiddleButtonShapes(shape = MaterialTheme.shapes.extraLarge)
+                    index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    index == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                },
+            ) {
+                Text(label, maxLines = 1)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun StartButton(onClick: () -> Unit) {
+    val height = ButtonDefaults.LargeContainerHeight
+    Button(
+        onClick = onClick,
+        shapes = ButtonDefaults.shapes(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = height),
+        contentPadding = ButtonDefaults.contentPaddingFor(height),
+    ) {
+        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(ButtonDefaults.iconSizeFor(height)))
+        Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
+        Text(stringResource(R.string.start), style = ButtonDefaults.textStyleFor(height))
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ProgressCard(progress: Float?, renderFps: Float, etaSeconds: Long, onCancel: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            ContainedLoadingIndicator(
+                modifier = Modifier.size(88.dp),
+                containerColor = MaterialTheme.colorScheme.primary,
+                indicatorColor = MaterialTheme.colorScheme.onPrimary,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                if (progress == null) stringResource(R.string.queued) else stringResource(R.string.working),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Spacer(Modifier.height(4.dp))
+            AnimatedVisibility(progress != null) {
+                Text(
+                    "${((progress ?: 0f) * 100).toInt()}%",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            if (progress == null) {
+                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+            } else {
+                LinearWavyProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            }
+            if (progress != null && renderFps > 0f) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.speed_fmt, renderFps, if (etaSeconds >= 0) formatDuration(etaSeconds) else "–"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) {
+                Icon(Icons.Rounded.Close, null, Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DoneCard(done: JobState.Done, onOpen: () -> Unit, onShare: () -> Unit, onAgain: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+    ) {
+        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .size(96.dp)
+                    .clip(MaterialShapes.Sunny.toShape())
+                    .background(MaterialTheme.colorScheme.tertiary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onTertiary)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                stringResource(R.string.done_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                stringResource(R.string.done_body) + if (done.width > 0) " · ${done.width}×${done.height} · 60 fps" else "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                textAlign = TextAlign.Center,
+            )
+            if (done.audioSkipped) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringResource(R.string.no_audio_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+            ) {
+                Button(
+                    onClick = onOpen,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.tertiary,
+                        contentColor = MaterialTheme.colorScheme.onTertiary,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, null, Modifier.size(ButtonDefaults.IconSize))
+                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                    Text(stringResource(R.string.open))
+                }
+                FilledTonalButton(onClick = onShare, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Share, null, Modifier.size(ButtonDefaults.IconSize))
+                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                    Text(stringResource(R.string.share))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onAgain, shapes = ButtonDefaults.shapes(), modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.Refresh, null, Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text(stringResource(R.string.again))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MessageCard(icon: ImageVector, title: String, body: String?, action: String, onAction: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                Spacer(Modifier.width(12.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+            if (body != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onAction, shapes = ButtonDefaults.shapes()) {
+                Icon(Icons.Rounded.Refresh, null, Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text(action)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HowItWorksCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(12.dp))
+                Text(stringResource(R.string.how_title), style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.how_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun formatFps(fps: Float): String =
+    if (kotlin.math.abs(fps - Math.round(fps)) < 0.05f) Math.round(fps).toString()
+    else String.format(Locale.US, "%.2f", fps)
+
+private fun formatDuration(totalSeconds: Long): String {
+    val s = totalSeconds.coerceAtLeast(0)
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec) else String.format(Locale.US, "%d:%02d", m, sec)
+}
+
+private fun openVideo(context: android.content.Context, uri: Uri) {
+    val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+    }
+}
+
+private fun shareVideo(context: android.content.Context, uri: Uri) {
+    val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(Intent.createChooser(send, null))
+}

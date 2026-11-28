@@ -1,0 +1,146 @@
+package io.github.mininxd.interpolate.work
+
+import android.app.Notification
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.net.toUri
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import io.github.mininxd.interpolate.InterpolateApp
+import io.github.mininxd.interpolate.R
+import io.github.mininxd.interpolate.engine.InterpolationMode
+import io.github.mininxd.interpolate.engine.InterpolationOptions
+import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.OutputStore
+import io.github.mininxd.interpolate.engine.VideoInterpolator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
+
+class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+
+    private var lastNotify = 0L
+
+    override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(0, indeterminate = true)
+
+    override suspend fun doWork(): Result {
+        val uri = inputData.getString(KEY_INPUT)?.toUri() ?: return Result.failure(workDataOf(KEY_ERROR to "Missing input"))
+        val name = inputData.getString(KEY_NAME) ?: "video.mp4"
+        val options = InterpolationOptions(
+            mode = runCatching { InterpolationMode.valueOf(inputData.getString(KEY_MODE)!!) }.getOrDefault(InterpolationMode.MOTION),
+            codec = runCatching { OutputCodec.valueOf(inputData.getString(KEY_CODEC)!!) }.getOrDefault(OutputCodec.AVC),
+        )
+
+        runCatching { setForeground(foregroundInfo(0, indeterminate = true)) }
+
+        val tmp = File(applicationContext.cacheDir, "interpolate-$id.mp4")
+        return try {
+            val result = withContext(Dispatchers.Default) {
+                VideoInterpolator(
+                    context = applicationContext,
+                    input = uri,
+                    output = tmp,
+                    options = options,
+                    onProgress = { p ->
+                        setProgressAsync(
+                            workDataOf(
+                                KEY_PROGRESS to p.fraction,
+                                KEY_RENDER_FPS to p.renderFps,
+                                KEY_ETA to p.etaSeconds,
+                                KEY_FRAMES to p.framesWritten,
+                            ),
+                        )
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotify > 1000) {
+                            lastNotify = now
+                            setForegroundAsync(foregroundInfo((p.fraction * 100).toInt(), indeterminate = false))
+                        }
+                    },
+                    isCancelled = { isStopped },
+                ).run()
+            }
+            val outUri: Uri = OutputStore.publish(applicationContext, tmp, OutputStore.outputName(name))
+            Result.success(
+                workDataOf(
+                    KEY_OUTPUT to outUri.toString(),
+                    KEY_OUT_WIDTH to result.width,
+                    KEY_OUT_HEIGHT to result.height,
+                    KEY_FRAMES to result.frames,
+                    KEY_AUDIO_SKIPPED to (result.hadAudio && !result.audioCopied),
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (isStopped) throw CancellationException("Stopped")
+            Result.failure(workDataOf(KEY_ERROR to (t.message ?: t.javaClass.simpleName)))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun foregroundInfo(percent: Int, indeterminate: Boolean): ForegroundInfo {
+        val cancel = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
+        val notification: Notification = NotificationCompat.Builder(applicationContext, InterpolateApp.CHANNEL_PROGRESS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(applicationContext.getString(R.string.notif_title))
+            .setContentText(if (indeterminate) applicationContext.getString(R.string.queued) else "$percent%")
+            .setProgress(100, percent, indeterminate)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .addAction(0, applicationContext.getString(R.string.cancel), cancel)
+            .build()
+        val type = if (Build.VERSION.SDK_INT >= 35) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+        return ForegroundInfo(NOTIFICATION_ID, notification, type)
+    }
+
+    companion object {
+        const val UNIQUE_NAME = "interpolate"
+        const val KEY_INPUT = "input"
+        const val KEY_NAME = "name"
+        const val KEY_MODE = "mode"
+        const val KEY_CODEC = "codec"
+        const val KEY_PROGRESS = "progress"
+        const val KEY_RENDER_FPS = "render_fps"
+        const val KEY_ETA = "eta"
+        const val KEY_FRAMES = "frames"
+        const val KEY_OUTPUT = "output"
+        const val KEY_OUT_WIDTH = "out_w"
+        const val KEY_OUT_HEIGHT = "out_h"
+        const val KEY_AUDIO_SKIPPED = "audio_skipped"
+        const val KEY_ERROR = "error"
+        private const val NOTIFICATION_ID = 6060
+
+        fun enqueue(context: Context, input: Uri, name: String, options: InterpolationOptions) {
+            val request = OneTimeWorkRequestBuilder<InterpolateWorker>()
+                .setInputData(
+                    workDataOf(
+                        KEY_INPUT to input.toString(),
+                        KEY_NAME to name,
+                        KEY_MODE to options.mode.name,
+                        KEY_CODEC to options.codec.name,
+                    ),
+                )
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.REPLACE, request)
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_NAME)
+        }
+    }
+}
