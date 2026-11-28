@@ -18,6 +18,8 @@
 - **60, 90 or 120 fps output** — pick the target in the app. 24, 25, 30, 50 fps or variable-frame-rate phone recordings are retimed onto a constant frame-rate grid.
 - **Eight interpolation modes to experiment with** — six GPU shader modes and two AI modes (see [the table below](#-interpolation-modes)). Anything approximate is labelled **Experimental** in the app.
 - **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
+- **Optional Real-ESRGAN upscaling (Experimental)** — Off / 2× / 4× after interpolation, or upscale-only at the original frame rate. Three models to pick from, downloaded on first use. See [Upscaling](#-upscaling-experimental).
+- **In-app updates** — *Check for updates* in the ⋮ menu reads the latest GitHub release, shows its notes, downloads the APK inside the app, verifies it against the release's `SHA256SUMS.txt` and hands it to the Android installer. Optional daily check on launch.
 - **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
 - **H.264 or HEVC** output (HEVC is offered only when your device has an encoder for it).
 - **Original audio kept** — the audio track is copied bit-for-bit (passthrough), interleaved with the new video.
@@ -45,7 +47,7 @@ Measured on a 1280×720 synthetic test clip (30 → 60 fps on the emulator, PSNR
 **About the AI modes**
 
 - The networks work at a fixed size (RIFE 768×640, FILM 512×512). Interpolate feeds them a downscaled copy of each frame, upscales the result on the GPU and adds full-resolution detail back from the Block Matching warp (`detail = warp − lowpass(warp)`, only where the warp is reliable). That is why they are labelled Experimental.
-- Models are **not** bundled. The first time you start an AI mode, the app downloads the model once (RIFE ≈ 29 MB, FILM ≈ 71 MB), checks its SHA-256 and keeps it in private app storage. This download is the only thing the app uses the network for.
+- Models are **not** bundled. The first time you start an AI mode, the app downloads the model once (RIFE ≈ 29 MB, FILM ≈ 71 MB), checks its SHA-256 and keeps it in private app storage. The network is used only for these model downloads and for the optional update check (see [Updates](#-updates)).
 - Accelerator order: **NPU → GPU → GPU + CPU → CPU**. Each candidate must pass a test inference before it is used, and the one that wins is shown while processing, on the result card, and next to the mode ("Last run on this device").
 - Expect seconds per frame pair, not milliseconds. Short clips are the best way to try them.
 
@@ -53,6 +55,30 @@ Measured on a 1280×720 synthetic test clip (30 → 60 fps on the emulator, PSNR
 |---|---|---|---|---|
 | RIFE 4.25 Lite | `rife-4.25-lite-576p.tflite` | 28.5 MB | MIT | [Hawkynt/mediadroid-models](https://huggingface.co/Hawkynt/mediadroid-models) |
 | FILM | `model_512_quant_float16.tflite` | 70.6 MB | Apache-2.0 | [egemenertugrul/frame-interpolation-tflite-unity](https://github.com/egemenertugrul/frame-interpolation-tflite-unity) |
+
+## 🔍 Upscaling (Experimental)
+
+An optional **Upscale** section sits below the interpolation modes: **Off**, **2×** or **4×**. When it is on, every output frame (after interpolation) goes through a [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) network:
+
+1. The finished frame is composed at source size into an offscreen buffer and read back once.
+2. It is cut into 128×128 tiles with a 12 px overlap (clamped at the edges), and each tile runs through the network on the **NPU → GPU → GPU + CPU → CPU** (the same LiteRT fallback as the AI modes; the accelerator in use is shown while processing and on the result).
+3. Each 512×512 result is uploaded to a mipmapped texture and only its centre is drawn into the matching rectangle of the encoder surface, so memory stays at one source-size frame plus one tile, at any output size.
+
+All three models are 4× networks; **2×** runs the 4× model and filters the result down. Pick **Original** as the frame rate to skip interpolation and only upscale.
+
+| Model | Size | Speed | Source | License |
+|---|---|---|---|---|
+| `realesr-general-x4v3` *(default)* | 3.5 MB | fastest | [litert-community/real-esrgan-x4v3-litert](https://huggingface.co/litert-community/real-esrgan-x4v3-litert) (official LiteRT export, pinned commit) | BSD-3-Clause |
+| `RealESRGAN_x4plus` | 67 MB (62 MB zip download) | ~10× slower | [Qualcomm AI Hub Models](https://huggingface.co/qualcomm/Real-ESRGAN-x4plus) TFLite float asset, v0.67.0 | BSD-3-Clause |
+| `RealESRGAN_x4plus_anime_6B` | 18 MB | ~3–4× slower | Converted for LiteRT from the [official weights](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.2.4) with `litert-torch`; hosted on this repo's [`models` branch](https://github.com/mininxd/interpolate-app/tree/models) with the conversion script | BSD-3-Clause |
+
+Every model is downloaded once, on first use, and checked against a pinned SHA-256 (the Qualcomm zip is verified, extracted and verified again).
+
+**It is slow.** On the Android emulator's CPU, `realesr-general-x4v3` takes about 0.7 s per tile, so a 320×180 clip needs about 5 s per frame and a 720p frame roughly a minute. A supported NPU is far faster. Start with a few seconds of video. The encoder also limits the output size, and the limit is lower at high frame rates: the app shows the final size before you start and explains when the encoder caps it (a lower frame rate or **Original** allows a bigger size).
+
+## 🔄 Updates
+
+**⋮ → Check for updates** queries `https://api.github.com/repos/mininxd/interpolate-app/releases/latest` and compares the release tag with the installed version. When a newer release exists, the app shows its notes and, on request, downloads the APK into its cache with a progress bar, verifies it against the release's `SHA256SUMS.txt` (a release without it, or a mismatching file, is rejected) and starts an Android `PackageInstaller` session. Android asks you to confirm; the first time it also asks you to allow *Install unknown apps* for Interpolate. No browser is involved. **⋮ → Check automatically (daily)** (on by default) does a quiet check at most once a day on launch and only speaks up when there is an update.
 
 ## 📸 Screenshots
 
@@ -111,7 +137,7 @@ Install the APK on your device (allow installs from your browser/file manager wh
 |---|---|
 | Android | 10 (API 29) or newer |
 | GPU | OpenGL ES 2.0 |
-| AI modes | Optional. NPU used on supported Qualcomm, MediaTek and Google Tensor chips; otherwise GPU or CPU. One-time model download. |
+| AI modes and upscaling | Optional. NPU used on supported Qualcomm, MediaTek and Google Tensor chips; otherwise GPU or CPU. One-time model download. |
 | Target SDK | 36 · compiled against SDK 37.2 |
 
 ## 🛠️ Build from source
@@ -161,12 +187,16 @@ app/src/main/java/io/github/mininxd/interpolate/
 │   ├── VideoInterpolator.kt   # decode → GL → encode → mux pipeline, retiming, AI driver
 │   ├── FrameRenderer.kt       # GL passes per mode: motion search, HQ refine, optical flow, phase pyramid, softmax splatting, AI composite
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
-│   ├── ai/AiModel.kt          # model URLs, SHA-256, input sizes, licenses
-│   ├── ai/ModelStore.kt       # one-time download + checksum
+│   ├── Upscaler.kt            # tile-based Real-ESRGAN pass into the encoder surface
+│   ├── ai/AiModel.kt          # interpolation model URLs, SHA-256, input sizes, licenses
+│   ├── ai/UpscaleModel.kt     # Real-ESRGAN models and the Off / 2× / 4× factor
+│   ├── ai/ModelStore.kt       # one-time download + checksum (zip assets too)
 │   ├── ai/AiInterpolator.kt   # LiteRT CompiledModel with NPU → GPU → CPU fallback
+│   ├── ai/AiUpscaler.kt       # same fallback for the upscaling tile network
 │   ├── EglCore.kt / GlUtil.kt # EGL + GL helpers
 │   ├── VideoProbe.kt          # metadata & thumbnail
 │   └── OutputStore.kt         # MediaStore publishing (Movies/Interpolate)
+├── update/                    # GitHub Releases check, verified download, PackageInstaller
 ├── work/InterpolateWorker.kt  # foreground WorkManager job + notification
 └── ui/                        # Compose screens, ViewModel, Material 3 Expressive theme
 ```
@@ -176,6 +206,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 - The shader modes are fast classic methods: very fast motion (> ~40 px per source frame), thin repeating patterns or heavy motion blur can produce soft or ghosted in-between frames. Optical flow can wobble on repeating textures, and the simplified phase-based mode rings around large motion.
 - The AI modes are slow on phones without a supported NPU, and they see a downscaled frame (see above). NPU support depends on the chip vendor's drivers; when the NPU cannot compile the model the app falls back to the GPU or CPU on its own.
 - The APK is larger than a shader-only app (about 17 MB) because it ships LiteRT and the NPU runtimes; the AI models themselves are downloaded only when used.
+- Upscaling is very slow without a supported NPU (seconds to minutes per frame) and heats the phone; running it together with an AI interpolation mode needs memory for both models (the app checks before starting). The emulator has no usable GPU for these models, so they run on its CPU there.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
 - If the device encoder cannot handle the source resolution at the chosen frame rate, the output is downscaled to the largest size it supports, and the app tells you before and after the job.

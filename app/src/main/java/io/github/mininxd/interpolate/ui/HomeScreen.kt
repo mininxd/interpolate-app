@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -119,6 +123,8 @@ import java.util.Locale
 fun HomeScreen(viewModel: MainViewModel) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val job by viewModel.job.collectAsStateWithLifecycle()
+    val update by viewModel.update.collectAsStateWithLifecycle()
+    val autoUpdate by viewModel.autoUpdate.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -153,12 +159,28 @@ fun HomeScreen(viewModel: MainViewModel) {
         }
     }
 
+    UpdateDialog(
+        state = update,
+        onDownload = viewModel::downloadUpdate,
+        onInstall = viewModel::installUpdate,
+        onAllowInstalls = { context.startActivity(viewModel.installPermissionIntent()) },
+        onDismiss = viewModel::dismissUpdate,
+    )
+
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             LargeFlexibleTopAppBar(
                 title = { Text(stringResource(R.string.app_name)) },
                 subtitle = { Text(stringResource(R.string.subtitle)) },
+                actions = {
+                    OverflowMenu(
+                        version = viewModel.installedVersion,
+                        autoUpdate = autoUpdate,
+                        onCheck = { viewModel.checkForUpdates(manual = true) },
+                        onAutoUpdate = viewModel::setAutoUpdate,
+                    )
+                },
                 scrollBehavior = scrollBehavior,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -698,6 +720,148 @@ private fun UpscaleModelRow(
         }
     }
 }
+
+@Composable
+private fun OverflowMenu(version: String, autoUpdate: Boolean, onCheck: () -> Unit, onAutoUpdate: (Boolean) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        androidx.compose.material3.IconButton(onClick = { open = true }) {
+            Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.more_options))
+        }
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text(stringResource(R.string.check_updates)) },
+                leadingIcon = { Icon(Icons.Rounded.SystemUpdate, null) },
+                onClick = {
+                    open = false
+                    onCheck()
+                },
+            )
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text(stringResource(R.string.check_updates_auto)) },
+                leadingIcon = { Icon(Icons.Rounded.Schedule, null) },
+                trailingIcon = { androidx.compose.material3.Checkbox(checked = autoUpdate, onCheckedChange = null) },
+                onClick = { onAutoUpdate(!autoUpdate) },
+            )
+            androidx.compose.material3.HorizontalDivider()
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text(stringResource(R.string.about_version, version)) },
+                leadingIcon = { Icon(Icons.Rounded.Info, null) },
+                enabled = false,
+                onClick = {},
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateDialog(
+    state: UpdateState,
+    onDownload: (io.github.mininxd.interpolate.update.ReleaseInfo) -> Unit,
+    onInstall: (io.github.mininxd.interpolate.update.ReleaseInfo) -> Unit,
+    onAllowInstalls: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (state == UpdateState.Hidden) return
+    val context = LocalContext.current
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.SystemUpdate, null) },
+        title = {
+            Text(
+                when (state) {
+                    UpdateState.Checking -> stringResource(R.string.update_checking)
+                    is UpdateState.UpToDate -> stringResource(R.string.update_latest)
+                    is UpdateState.Available -> stringResource(R.string.update_available, state.release.version)
+                    is UpdateState.Downloading -> stringResource(R.string.update_downloading, state.release.version)
+                    is UpdateState.NeedsPermission -> stringResource(R.string.update_permission_title)
+                    is UpdateState.Installing -> stringResource(R.string.update_installing)
+                    is UpdateState.Error -> stringResource(R.string.update_error_title)
+                    UpdateState.Hidden -> ""
+                },
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                when (state) {
+                    UpdateState.Checking -> LinearWavyProgressIndicatorCompat()
+                    is UpdateState.UpToDate -> Text(stringResource(R.string.update_latest_body, state.installed, state.latest))
+                    is UpdateState.Available -> {
+                        Text(
+                            stringResource(
+                                R.string.update_available_body, state.installed, state.release.version,
+                                android.text.format.Formatter.formatShortFileSize(context, state.release.apkSize),
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (state.release.notes.isNotBlank()) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(stringResource(R.string.update_notes), style = MaterialTheme.typography.titleSmall)
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 280.dp)
+                                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                            ) {
+                                Text(plainNotes(state.release.notes), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    is UpdateState.Downloading -> {
+                        Text(stringResource(R.string.update_downloading_body), style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(12.dp))
+                        androidx.compose.material3.LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        Text("${(state.progress * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+                    }
+                    is UpdateState.NeedsPermission -> Text(stringResource(R.string.update_permission_body))
+                    is UpdateState.Installing -> Text(stringResource(R.string.update_installing_body))
+                    is UpdateState.Error -> Text(state.message)
+                    UpdateState.Hidden -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            when (state) {
+                is UpdateState.Available -> androidx.compose.material3.TextButton(onClick = { onDownload(state.release) }) {
+                    Text(stringResource(R.string.update_download))
+                }
+                is UpdateState.NeedsPermission -> Row {
+                    androidx.compose.material3.TextButton(onClick = onAllowInstalls) { Text(stringResource(R.string.update_allow)) }
+                    androidx.compose.material3.TextButton(onClick = { onInstall(state.release) }) { Text(stringResource(R.string.update_install)) }
+                }
+                is UpdateState.Error -> if (state.release != null) {
+                    androidx.compose.material3.TextButton(onClick = { onDownload(state.release) }) { Text(stringResource(R.string.retry)) }
+                }
+                else -> androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.update_ok)) }
+            }
+        },
+        dismissButton = {
+            when (state) {
+                is UpdateState.Available, is UpdateState.NeedsPermission, is UpdateState.Error ->
+                    androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.update_later)) }
+                is UpdateState.Downloading ->
+                    androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+                else -> Unit
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun LinearWavyProgressIndicatorCompat() = LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+
+/** Release notes are Markdown; show them as readable plain text. */
+private fun plainNotes(md: String): String = md.lineSequence().joinToString("\n") { line ->
+    line.replace(Regex("^#{1,6}\\s*"), "")
+        .replace(Regex("^\\s*[-*]\\s+"), "• ")
+        .replace("**", "")
+        .replace(Regex("`([^`]*)`"), "$1")
+        .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+}.trim()
 
 private fun InterpolationMode.labelRes(): Int = when (this) {
     InterpolationMode.DUPLICATE -> R.string.mode_duplicate

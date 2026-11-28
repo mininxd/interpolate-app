@@ -23,7 +23,11 @@ import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import io.github.mininxd.interpolate.engine.VideoInfo
 import io.github.mininxd.interpolate.engine.VideoInterpolator
 import io.github.mininxd.interpolate.engine.VideoProbe
+import io.github.mininxd.interpolate.update.InstallReceiver
+import io.github.mininxd.interpolate.update.ReleaseInfo
+import io.github.mininxd.interpolate.update.Updater
 import io.github.mininxd.interpolate.work.InterpolateWorker
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -72,6 +76,19 @@ sealed interface JobState {
     data object Cancelled : JobState
 }
 
+/** In-app update dialog state. */
+sealed interface UpdateState {
+    data object Hidden : UpdateState
+    data object Checking : UpdateState
+    data class UpToDate(val installed: String, val latest: String) : UpdateState
+    data class Available(val release: ReleaseInfo, val installed: String) : UpdateState
+    data class Downloading(val release: ReleaseInfo, val progress: Float) : UpdateState
+    /** Downloaded and verified; Android needs "Install unknown apps" allowed for this app. */
+    data class NeedsPermission(val release: ReleaseInfo) : UpdateState
+    data class Installing(val release: ReleaseInfo) : UpdateState
+    data class Error(val message: String, val release: ReleaseInfo? = null) : UpdateState
+}
+
 data class UiState(
     val video: VideoInfo? = null,
     val thumbnail: Bitmap? = null,
@@ -110,6 +127,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
+    private val _update = MutableStateFlow<UpdateState>(UpdateState.Hidden)
+    val update: StateFlow<UpdateState> = _update.asStateFlow()
+    private val _autoUpdate = MutableStateFlow(prefs.getBoolean(PREF_AUTO_UPDATE, true))
+    val autoUpdate: StateFlow<Boolean> = _autoUpdate.asStateFlow()
+    val installedVersion: String = Updater.installedVersion(app)
+    private var updateJob: Job? = null
+    private var downloadedApk: java.io.File? = null
+
     /** Persisted so a finished WorkManager job is not shown again after reset or process restore. */
     private val dismissedJob = MutableStateFlow(
         prefs.getString(PREF_DISMISSED_JOB, null)?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() },
@@ -134,6 +159,90 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(hevcAvailable = hevc) }
         }
         refreshModels()
+        val last = prefs.getLong(PREF_LAST_UPDATE_CHECK, 0L)
+        if (_autoUpdate.value && System.currentTimeMillis() - last > DAY_MS) checkForUpdates(manual = false)
+        viewModelScope.launch {
+            InstallReceiver.result.collect { err ->
+                val s = _update.value
+                if (err != null && s is UpdateState.Installing) _update.value = UpdateState.Error(err, s.release)
+            }
+        }
+    }
+
+    /** [manual] shows every result; the daily automatic check only shows a newer release. */
+    fun checkForUpdates(manual: Boolean = true) {
+        if (updateJob?.isActive == true) return
+        if (manual) _update.value = UpdateState.Checking
+        updateJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Updater.fetchLatest() } }
+            result.onSuccess { release ->
+                prefs.edit().putLong(PREF_LAST_UPDATE_CHECK, System.currentTimeMillis()).apply()
+                _update.value = when {
+                    Updater.isNewer(release.version, installedVersion) -> UpdateState.Available(release, installedVersion)
+                    manual -> UpdateState.UpToDate(installedVersion, release.version)
+                    else -> UpdateState.Hidden
+                }
+            }.onFailure { e ->
+                if (manual) _update.value = UpdateState.Error(e.message ?: "Could not check for updates")
+            }
+        }
+    }
+
+    /** Downloads the release APK into the cache, verifies it against SHA256SUMS.txt, then installs. */
+    fun downloadUpdate(release: ReleaseInfo) {
+        if (updateJob?.isActive == true) return
+        val ctx = getApplication<Application>()
+        _update.value = UpdateState.Downloading(release, 0f)
+        updateJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    var last = -1
+                    Updater.download(ctx, release, onProgress = { p ->
+                        val pct = (p * 100).toInt()
+                        if (pct != last) {
+                            last = pct
+                            _update.value = UpdateState.Downloading(release, p)
+                        }
+                    }, isCancelled = { _update.value !is UpdateState.Downloading })
+                }
+            }
+            result.onSuccess { apk ->
+                downloadedApk = apk
+                installUpdate(release)
+            }.onFailure { e ->
+                if (_update.value is UpdateState.Downloading) {
+                    _update.value = UpdateState.Error(e.message ?: "Download failed", release)
+                }
+            }
+        }
+    }
+
+    /** Hands the verified APK to the system installer, asking for the install permission first if needed. */
+    fun installUpdate(release: ReleaseInfo) {
+        val ctx = getApplication<Application>()
+        val apk = downloadedApk?.takeIf { it.isFile } ?: return downloadUpdate(release)
+        if (!Updater.canInstall(ctx)) {
+            _update.value = UpdateState.NeedsPermission(release)
+            return
+        }
+        InstallReceiver.clear()
+        _update.value = UpdateState.Installing(release)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { Updater.install(ctx, apk) } }
+                .onFailure { e -> _update.value = UpdateState.Error(e.message ?: "Could not start the installer", release) }
+        }
+    }
+
+    fun installPermissionIntent(): Intent = Updater.installPermissionIntent(getApplication())
+
+    fun dismissUpdate() {
+        updateJob?.cancel()
+        _update.value = UpdateState.Hidden
+    }
+
+    fun setAutoUpdate(enabled: Boolean) {
+        prefs.edit().putBoolean(PREF_AUTO_UPDATE, enabled).apply()
+        _autoUpdate.value = enabled
     }
 
     private fun refreshModels() {
@@ -269,6 +378,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val PREF_UPSCALE = "upscale"
         const val PREF_UPSCALE_MODEL = "upscale_model"
         const val PREF_UPSCALE_BACKEND = "upscale_backend"
+        const val PREF_AUTO_UPDATE = "auto_update_check"
+        const val PREF_LAST_UPDATE_CHECK = "last_update_check"
+        const val DAY_MS = 24L * 60 * 60 * 1000
     }
 }
 
