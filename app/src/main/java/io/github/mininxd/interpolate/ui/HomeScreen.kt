@@ -495,12 +495,12 @@ private fun InterpolationMode.labelRes(): Int = when (this) {
     InterpolationMode.FILM -> R.string.mode_film
 }
 
-private fun InterpolationMode.subRes(): Int = when (this) {
+private fun InterpolationMode.subRes(): Int? = when (this) {
     InterpolationMode.DUPLICATE -> R.string.mode_duplicate_sub
     InterpolationMode.BLEND -> R.string.mode_blend_sub
     InterpolationMode.BLOCK_MATCHING -> R.string.mode_block_sub
     InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow_sub
-    InterpolationMode.PHASE_BASED -> R.string.mode_phase_sub
+    InterpolationMode.PHASE_BASED -> null
     InterpolationMode.SPLATTING -> R.string.mode_splat_sub
     InterpolationMode.RIFE -> R.string.mode_rife_sub
     InterpolationMode.FILM -> R.string.mode_film_sub
@@ -601,7 +601,7 @@ private fun ModeRow(
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        stringResource(mode.labelRes()) + " (" + stringResource(mode.subRes()) + ")",
+                        stringResource(mode.labelRes()) + (mode.subRes()?.let { " (" + stringResource(it) + ")" } ?: ""),
                         style = MaterialTheme.typography.titleSmall,
                     )
                     if (mode == InterpolationMode.DEFAULT) Tag(stringResource(R.string.recommended), MaterialTheme.colorScheme.primaryContainer)

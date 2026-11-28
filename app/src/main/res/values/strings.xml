@@ -27,7 +27,6 @@
     <string name="mode_flow_sub">Farneback / Lucas-Kanade / TV-L1</string>
     <string name="mode_flow_desc">Dense sub-pixel flow with pyramidal Lucas-Kanade (4 levels, 3 iterations each), then a flow-guided warp. Farneback and TV-L1 are not implemented. May wobble on fast or repeating textures.</string>
     <string name="mode_phase">Phase-Based Interpolation</string>
-    <string name="mode_phase_sub">Riesz pyramid</string>
     <string name="mode_phase_desc">Simplified phase-based method: a 4-level Riesz pyramid of the luma at half size; each band\'s local phase difference is interpolated and its amplitude cross-faded. Colour and the finest detail are cross-faded, so it works best on small, smooth motion.</string>
     <string name="mode_splat">Deep Optical Flow / Splatting</string>
     <string name="mode_splat_sub">DAIN / Softmax Splatting</string>

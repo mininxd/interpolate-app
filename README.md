@@ -16,7 +16,7 @@
 ## ✨ Features
 
 - **60, 90 or 120 fps output** — pick the target in the app. 24, 25, 30, 50 fps or variable-frame-rate phone recordings are retimed onto a constant frame-rate grid.
-- **Eight interpolation modes to experiment with** — five GPU shader modes and three AI modes (see [the table below](#-interpolation-modes)). Anything approximate is labelled **Experimental** in the app.
+- **Eight interpolation modes to experiment with** — six GPU shader modes and two AI modes (see [the table below](#-interpolation-modes)). Anything approximate is labelled **Experimental** in the app.
 - **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
 - **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
 - **H.264 or HEVC** output (HEVC is offered only when your device has an encoder for it).
@@ -29,20 +29,22 @@
 
 ## 🎛️ Interpolation modes
 
-| Mode | Family | How it works | Speed | Status |
-|---|---|---|---|---|
-| **Frame repeat** | GPU shaders | Repeats the nearest original frame. No new images, just a constant output frame rate. | ⚡⚡⚡⚡ | Stable |
-| **Blend** | GPU shaders | Cross-fades neighbouring frames. | ⚡⚡⚡⚡ | Stable |
-| **Motion** *(default)* | GPU shaders | Block matching on a 1/8 luma copy, motion-compensated warp, cross-fade fallback at occlusions. | ⚡⚡⚡ | Stable |
-| **Motion HQ** | GPU shaders | Two-level block search (1/8, then a 1/4 refinement) in **both** directions; each pixel picks the direction whose warp agrees best. | ⚡⚡ | Experimental |
-| **Optical flow** | GPU shaders | Dense sub-pixel pyramidal Lucas-Kanade (4 levels, 3 iterations each), vectors packed 16 bits per component into RGBA8. | ⚡⚡ | Experimental |
-| **RIFE Fast** | AI | [RIFE 4.25 Lite](https://github.com/hzwer/Practical-RIFE) once per frame pair at the halfway point; other in-between frames fade toward it, so 90/120 fps are only partly AI. | 🐢 | Experimental |
-| **RIFE** | AI | RIFE 4.25 Lite applied recursively (bisection on a 1/8 grid) to reach each output time. Up to 7 network runs per pair. | 🐢🐢 | Experimental |
-| **FILM** | AI | [FILM](https://github.com/google-research/frame-interpolation) once per output frame at the exact time. Usually falls back to the CPU and needs about 3 GB of free memory (the app checks before starting). | 🐢🐢🐢 | Experimental |
+| # | Mode | Family | How it works | Speed | Status |
+|---|---|---|---|---|---|
+| 1 | **Frame Duplication** (Nearest-Neighbor) | GPU shaders | Repeats the nearest original frame. No new images, just a constant output frame rate. | ⚡⚡⚡⚡ | Stable |
+| 2 | **Frame Blending** (Linear / Cross-Dissolve) | GPU shaders | Cross-fades neighbouring frames. | ⚡⚡⚡⚡ | Stable |
+| 3 | **Block Matching** (MEMC / EPZS) *(default, Recommended)* | GPU shaders | Block search on a 1/8 luma copy, motion-compensated warp, cross-fade fallback at occlusions. **High quality** option: EPZS-style candidate refinement at 1/4 size in **both** directions, each pixel picks the direction whose warp agrees best (Experimental). | ⚡⚡⚡ / ⚡⚡ | Stable / Experimental |
+| 4 | **Classical Optical Flow** (Farneback / Lucas-Kanade / TV-L1) | GPU shaders | Dense sub-pixel pyramidal Lucas-Kanade (4 levels, 3 iterations each), vectors packed 16 bits per component into RGBA8. Farneback and TV-L1 are not implemented. | ⚡⚡ | Experimental |
+| 5 | **Phase-Based Interpolation** | GPU shaders | Simplified: a 4-level Riesz pyramid of the luma at half size; each band's local phase difference is scaled by the output time and its amplitude cross-faded. Colour and the finest detail are cross-faded. Best on small, smooth motion; rings on large motion. | ⚡⚡ | Experimental |
+| 6 | **Deep Optical Flow / Splatting** (DAIN / Softmax Splatting) | GPU shaders | Softmax splatting **without a network**: Lucas-Kanade flow in both directions, each frame forward-splatted to the output time with weights `exp(−24·z)` where `z` is the brightness-constancy error, normalised, holes filled with a cross-fade. Not the DAIN network and not a deep flow model. | ⚡⚡ | Experimental |
+| 7 | **Intermediate Flow Estimation** (IFNet / RIFE) | AI | [RIFE 4.25 Lite](https://github.com/hzwer/Practical-RIFE). **Fast** option: once per frame pair at the halfway point, other in-between frames fade toward it (90/120 fps only partly AI). **Quality** option: applied recursively on a 1/8 time grid, up to 7 runs per pair. | 🐢 / 🐢🐢 | Experimental |
+| 8 | **Diffusion / Transformer-Based Synthesis** (FILM / EMA-VFI) | AI | [FILM](https://github.com/google-research/frame-interpolation) once per output frame at the exact time. Neither a diffusion model nor EMA-VFI is included. Usually falls back to the CPU and needs about 3 GB of free memory (the app checks before starting). | 🐢🐢🐢 | Experimental |
+
+Measured on a 1280×720 synthetic test clip (30 → 60 fps on the emulator, PSNR of the synthesized frames against ground truth; the H.264 ceiling for untouched frames is about 29.7 dB): Block Matching High quality 28.8 dB, RIFE 28.5 dB, Block Matching 28.2 dB, Splatting 27.3 dB, Optical Flow 26.2 dB, Frame Blending 24.9 dB, Phase-Based 24.6 dB, Frame Duplication 22.3 dB.
 
 **About the AI modes**
 
-- The networks work at a fixed size (RIFE 768×640, FILM 512×512). Interpolate feeds them a downscaled copy of each frame, upscales the result on the GPU and adds full-resolution detail back from the Motion warp (`detail = warp − lowpass(warp)`, only where the warp is reliable). That is why they are labelled Experimental.
+- The networks work at a fixed size (RIFE 768×640, FILM 512×512). Interpolate feeds them a downscaled copy of each frame, upscales the result on the GPU and adds full-resolution detail back from the Block Matching warp (`detail = warp − lowpass(warp)`, only where the warp is reliable). That is why they are labelled Experimental.
 - Models are **not** bundled. The first time you start an AI mode, the app downloads the model once (RIFE ≈ 29 MB, FILM ≈ 71 MB), checks its SHA-256 and keeps it in private app storage. This download is the only thing the app uses the network for.
 - Accelerator order: **NPU → GPU → GPU + CPU → CPU**. Each candidate must pass a test inference before it is used, and the one that wins is shown while processing, on the result card, and next to the mode ("Last run on this device").
 - Expect seconds per frame pair, not milliseconds. Short clips are the best way to try them.
@@ -86,15 +88,15 @@ flowchart LR
 1. **Decode to the GPU.** The hardware decoder renders straight into a `SurfaceTexture`, so frames never touch the CPU.
 2. **Keep two frames.** Each decoded frame is copied into a two-slot RGBA ring (`prev`, `next`) together with its presentation timestamp (PTS).
 3. **Constant output clock.** Output timestamps are `t₀ + k / targetFps`. For every output time between `prev.pts` and `next.pts`, the phase `α = (t − prev) / (next − prev)` is computed from the *real* PTS values, so variable-frame-rate input comes out smooth and constant-rate.
-4. **Lightweight motion estimation** (Motion mode, once per source frame pair): both frames are reduced to 1/8-resolution luma, then a fragment shader does an exhaustive ±5-texel search (≈ ±40 px at full resolution) with a 5-tap SAD and a small bias towards short vectors. A second pass smooths the vector field, weighting reliable vectors more.
+4. **Lightweight motion estimation** (Block Matching, once per source frame pair): both frames are reduced to 1/8-resolution luma, then a fragment shader does an exhaustive ±5-texel search (≈ ±40 px at full resolution) with a 5-tap SAD and a small bias towards short vectors. A second pass smooths the vector field, weighting reliable vectors more.
 5. **Synthesis.** The composite shader samples `prev` at `p + α·d` and `next` at `p − (1−α)·d`, blends them by `α`, and where the two warped samples disagree it smoothly falls back to a plain cross-fade, which hides artefacts at occlusions and scene cuts.
 6. **Encode & mux.** The result is drawn into the encoder's input surface with `eglPresentationTimeANDROID`; the hardware encoder produces H.264/HEVC at the chosen frame rate, and `MediaMuxer` interleaves it with the untouched original audio. The finished MP4 is published to `Movies/Interpolate`.
 
 The shader modes use only OpenGL ES 2.0 and stock Android media APIs, so they are light on memory and battery and work on practically every Android 10+ device.
 
-**Motion HQ** adds a 1/4-resolution refinement around the coarse vectors (candidates from the pixel and its four neighbours, then a ±2 search), runs the whole search a second time with the frames swapped to get backward vectors, and blends the two warps per pixel by how well each one matches. **Optical flow** builds a 4-level luma pyramid and runs Lucas-Kanade with a 5×5 window coarse-to-fine.
+**Block Matching → High quality** adds a 1/4-resolution refinement around the coarse vectors (candidates from the pixel and its four neighbours, then a ±2 search), runs the whole search a second time with the frames swapped to get backward vectors, and blends the two warps per pixel by how well each one matches. **Classical Optical Flow** builds a 4-level luma pyramid and runs Lucas-Kanade with a 5×5 window coarse-to-fine. **Splatting** runs that flow in both directions, computes a per-pixel brightness-constancy error for each direction, and gathers the forward-splatted contributions of a 5×5 neighbourhood weighted by bilinear footprint × `exp(−24·z)`. **Phase-Based** builds Gaussian and Riesz pyramids (4 band levels at half resolution) at ingest, shifts each band's phase toward the output time where the phase difference is unambiguous, collapses the pyramid and adds the luma correction onto the cross-faded colour.
 
-**AI modes** add one step: each decoded frame is also box-filtered to the network size and read back once (`glReadPixels`). LiteRT runs on its own thread so its GPU or NPU work never disturbs the encoder's EGL context. The network output is uploaded as a texture and composited at full resolution with the Motion detail layer.
+**AI modes** add one step: each decoded frame is also box-filtered to the network size and read back once (`glReadPixels`). LiteRT runs on its own thread so its GPU or NPU work never disturbs the encoder's EGL context. The network output is uploaded as a texture and composited at full resolution with the Block Matching detail layer.
 
 ## 📥 Download
 
@@ -157,7 +159,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 ├── engine/
 │   ├── InterpolationMode.kt   # the eight modes, their family and Experimental flag
 │   ├── VideoInterpolator.kt   # decode → GL → encode → mux pipeline, retiming, AI driver
-│   ├── FrameRenderer.kt       # GL passes per mode: motion search, HQ refine, optical flow, AI composite
+│   ├── FrameRenderer.kt       # GL passes per mode: motion search, HQ refine, optical flow, phase pyramid, softmax splatting, AI composite
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
 │   ├── ai/AiModel.kt          # model URLs, SHA-256, input sizes, licenses
 │   ├── ai/ModelStore.kt       # one-time download + checksum
@@ -171,7 +173,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 
 ## ⚠️ Known limitations
 
-- The shader modes are fast classic methods: very fast motion (> ~40 px per source frame), thin repeating patterns or heavy motion blur can produce soft or ghosted in-between frames. Optical flow can wobble on repeating textures.
+- The shader modes are fast classic methods: very fast motion (> ~40 px per source frame), thin repeating patterns or heavy motion blur can produce soft or ghosted in-between frames. Optical flow can wobble on repeating textures, and the simplified phase-based mode rings around large motion.
 - The AI modes are slow on phones without a supported NPU, and they see a downscaled frame (see above). NPU support depends on the chip vendor's drivers; when the NPU cannot compile the model the app falls back to the GPU or CPU on its own.
 - The APK is larger than a shader-only app (about 17 MB) because it ships LiteRT and the NPU runtimes; the AI models themselves are downloaded only when used.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
