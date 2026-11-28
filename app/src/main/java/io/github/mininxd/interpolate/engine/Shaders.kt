@@ -173,6 +173,21 @@ void main() {
 }
 """
 
+    /**
+     * Draws the centre of an upscaled tile. The tile texture is stored top-down, so v is flipped;
+     * [uMin]..[uMax] is the part of the tile that belongs to this output rectangle.
+     */
+    const val UPSCALE_TILE = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uTex;
+uniform vec2 uMin;
+uniform vec2 uMax;
+void main() {
+    vec2 uv = mix(uMin, uMax, vec2(vUv.x, 1.0 - vUv.y));
+    gl_FragColor = vec4(texture2D(uTex, uv).rgb, 1.0);
+}
+"""
+
     /** Search range of the Motion HQ refinement, in luma/4 texels (coarse ±10 plus local ±2). */
     const val HQ_RANGE = 12
 

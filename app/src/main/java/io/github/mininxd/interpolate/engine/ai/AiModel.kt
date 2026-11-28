@@ -5,17 +5,17 @@ package io.github.mininxd.interpolate.engine.ai
  * stored in the app's private files directory, so each model is downloaded only once.
  */
 enum class AiModel(
-    val displayName: String,
-    val fileName: String,
-    val url: String,
-    val sha256: String,
-    val sizeBytes: Long,
+    override val displayName: String,
+    override val fileName: String,
+    override val url: String,
+    override val sha256: String,
+    override val sizeBytes: Long,
     val inputWidth: Int,
     val inputHeight: Int,
-    val license: String,
+    override val license: String,
     /** Approximate peak memory of one CPU inference, measured with LiteRT's XNNPACK backend. */
-    val workingMemoryBytes: Long,
-) {
+    override val workingMemoryBytes: Long,
+) : ModelFile {
     RIFE(
         displayName = "RIFE 4.25 Lite",
         fileName = "rife-4.25-lite-576p.tflite",

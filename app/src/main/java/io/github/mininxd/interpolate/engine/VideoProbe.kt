@@ -69,7 +69,7 @@ object VideoProbe {
         }
     }
 
-    private fun frameRateFromCount(context: Context, uri: Uri, durationUs: Long): Float? {
+    internal fun frameRateFromCount(context: Context, uri: Uri, durationUs: Long): Float? {
         if (durationUs <= 0) return null
         val r = MediaMetadataRetriever()
         return try {

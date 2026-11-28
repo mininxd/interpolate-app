@@ -18,6 +18,8 @@ import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.ai.AiModel
 import io.github.mininxd.interpolate.engine.ai.ModelStore
+import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
+import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import io.github.mininxd.interpolate.engine.VideoInfo
 import io.github.mininxd.interpolate.engine.VideoInterpolator
 import io.github.mininxd.interpolate.engine.VideoProbe
@@ -43,6 +45,10 @@ sealed interface JobState {
         val stage: Stage = Stage.PROCESSING,
         /** Accelerator label for AI modes ("NPU", "GPU", "GPU + CPU", "CPU"), null for shader modes. */
         val backend: String? = null,
+        /** Accelerator running the upscaler, when upscaling. */
+        val upscaleBackend: String? = null,
+        /** Model being downloaded or loaded. */
+        val modelName: String? = null,
     ) : JobState
     data class Done(
         val output: Uri,
@@ -52,8 +58,12 @@ sealed interface JobState {
         val sourceHeight: Int,
         val targetFps: Int,
         val audioSkipped: Boolean,
+        /** Null when only upscaling (no interpolation). */
         val mode: InterpolationMode?,
         val backend: String?,
+        val upscale: UpscaleFactor = UpscaleFactor.OFF,
+        val upscaleModel: UpscaleModel? = null,
+        val upscaleBackend: String? = null,
     ) : JobState {
         val downscaled: Boolean
             get() = width < sourceWidth * 0.95 || height < sourceHeight * 0.95
@@ -72,9 +82,14 @@ data class UiState(
     val targetFps: Int = TargetFps.DEFAULT,
     /** Speed/quality switch for modes with [InterpolationMode.hasQualityOption]. */
     val highQuality: Boolean = false,
+    val upscale: UpscaleFactor = UpscaleFactor.OFF,
+    val upscaleModel: UpscaleModel = UpscaleModel.DEFAULT,
     val hevcAvailable: Boolean = false,
     /** Models already downloaded to the device. */
     val modelsReady: Set<AiModel> = emptySet(),
+    val upscaleModelsReady: Set<UpscaleModel> = emptySet(),
+    /** Accelerator the upscaler used on its last run on this device. */
+    val lastUpscaleBackend: String? = null,
     /** Accelerator each model used on its last run on this device. */
     val lastBackend: Map<AiModel, String> = emptyMap(),
 )
@@ -87,6 +102,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?.let { runCatching { InterpolationMode.valueOf(it) }.getOrNull() }
                 ?: InterpolationMode.DEFAULT,
             highQuality = prefs.getBoolean(PREF_HIGH_QUALITY, false),
+            upscale = prefs.getString(PREF_UPSCALE, null)
+                ?.let { runCatching { UpscaleFactor.valueOf(it) }.getOrNull() } ?: UpscaleFactor.OFF,
+            upscaleModel = prefs.getString(PREF_UPSCALE_MODEL, null)
+                ?.let { runCatching { UpscaleModel.valueOf(it) }.getOrNull() } ?: UpscaleModel.DEFAULT,
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -122,15 +141,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val ready = AiModel.entries.filter { ModelStore.isReady(ctx, it) }.toSet()
             val backends = AiModel.entries.mapNotNull { m -> prefs.getString(PREF_BACKEND + m.name, null)?.let { m to it } }.toMap()
-            _ui.update { it.copy(modelsReady = ready, lastBackend = backends) }
+            val upReady = UpscaleModel.entries.filter { ModelStore.isReady(ctx, it) }.toSet()
+            val upBackend = prefs.getString(PREF_UPSCALE_BACKEND, null)
+            _ui.update {
+                it.copy(modelsReady = ready, lastBackend = backends, upscaleModelsReady = upReady, lastUpscaleBackend = upBackend)
+            }
         }
     }
 
     private fun onFinished(done: JobState.Done) {
-        val model = done.mode?.model ?: return
-        val backend = done.backend ?: return
-        if (prefs.getString(PREF_BACKEND + model.name, null) != backend) {
+        val model = done.mode?.model
+        val backend = done.backend
+        if (model != null && backend != null && prefs.getString(PREF_BACKEND + model.name, null) != backend) {
             prefs.edit().putString(PREF_BACKEND + model.name, backend).apply()
+        }
+        val up = done.upscaleBackend
+        if (up != null && prefs.getString(PREF_UPSCALE_BACKEND, null) != up) {
+            prefs.edit().putString(PREF_UPSCALE_BACKEND, up).apply()
         }
         refreshModels()
     }
@@ -170,6 +197,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.targetFps != fps) dismissFinished()
         _ui.update { it.copy(targetFps = fps) }
     }
+    fun setUpscale(factor: UpscaleFactor) {
+        if (_ui.value.upscale != factor) dismissFinished()
+        prefs.edit().putString(PREF_UPSCALE, factor.name).apply()
+        _ui.update {
+            // "Original" frame rate means upscale only, so it needs an upscale factor.
+            val fps = if (factor == UpscaleFactor.OFF && it.targetFps == TargetFps.ORIGINAL) TargetFps.DEFAULT else it.targetFps
+            it.copy(upscale = factor, targetFps = fps)
+        }
+    }
+    fun setUpscaleModel(model: UpscaleModel) {
+        if (_ui.value.upscaleModel != model) dismissFinished()
+        prefs.edit().putString(PREF_UPSCALE_MODEL, model.name).apply()
+        _ui.update { it.copy(upscaleModel = model) }
+    }
 
     /** Hide a finished job card without dropping the selected video. */
     fun dismissFinished() {
@@ -189,7 +230,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 codec = state.codec,
                 targetFps = state.targetFps,
                 highQuality = state.highQuality && state.mode.hasQualityOption,
+                upscale = state.upscale,
+                upscaleModel = state.upscaleModel,
             ),
+            TargetFps.effective(state.targetFps, video.fps),
         )
     }
 
@@ -222,6 +266,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val PREF_MODE = "mode"
         const val PREF_HIGH_QUALITY = "high_quality"
         const val PREF_BACKEND = "backend_"
+        const val PREF_UPSCALE = "upscale"
+        const val PREF_UPSCALE_MODEL = "upscale_model"
+        const val PREF_UPSCALE_BACKEND = "upscale_backend"
     }
 }
 
@@ -237,6 +284,8 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             stage = progress.getString(InterpolateWorker.KEY_STAGE)
                 ?.let { runCatching { Stage.valueOf(it) }.getOrNull() } ?: Stage.PROCESSING,
             backend = progress.getString(InterpolateWorker.KEY_BACKEND),
+            upscaleBackend = progress.getString(InterpolateWorker.KEY_UPSCALE_BACKEND),
+            modelName = progress.getString(InterpolateWorker.KEY_MODEL_NAME),
         )
     }
     WorkInfo.State.SUCCEEDED -> outputData.getString(InterpolateWorker.KEY_OUTPUT)?.let {
@@ -251,6 +300,11 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             mode = outputData.getString(InterpolateWorker.KEY_MODE)
                 ?.let { runCatching { InterpolationMode.valueOf(it) }.getOrNull() },
             backend = outputData.getString(InterpolateWorker.KEY_BACKEND),
+            upscale = outputData.getString(InterpolateWorker.KEY_UPSCALE)
+                ?.let { runCatching { UpscaleFactor.valueOf(it) }.getOrNull() } ?: UpscaleFactor.OFF,
+            upscaleModel = outputData.getString(InterpolateWorker.KEY_UPSCALE_MODEL)
+                ?.let { runCatching { UpscaleModel.valueOf(it) }.getOrNull() },
+            upscaleBackend = outputData.getString(InterpolateWorker.KEY_UPSCALE_BACKEND),
         )
     } ?: JobState.Failed("No output")
     WorkInfo.State.FAILED -> JobState.Failed(outputData.getString(InterpolateWorker.KEY_ERROR) ?: "Unknown error")

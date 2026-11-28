@@ -505,8 +505,11 @@ internal class FrameRenderer(
         AiLayer.AI -> aiTexture
     }
 
+    /** Framebuffer the final pass draws into: 0 is the encoder surface; the upscaler supplies its own. */
+    var outputFbo = 0
+
     private fun bindOutput() {
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outputFbo)
         GLES20.glViewport(0, 0, outWidth, outHeight)
     }
 

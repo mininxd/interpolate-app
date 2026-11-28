@@ -6,57 +6,78 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Downloads, verifies and caches [AiModel] files. */
+/** Downloads, verifies and caches [ModelFile]s (interpolation and upscaling networks). */
 object ModelStore {
     private fun dir(context: Context) = File(context.filesDir, "models").apply { mkdirs() }
 
-    fun file(context: Context, model: AiModel) = File(dir(context), model.fileName)
+    fun file(context: Context, model: ModelFile) = File(dir(context), model.fileName)
 
-    fun isReady(context: Context, model: AiModel): Boolean {
+    fun isReady(context: Context, model: ModelFile): Boolean {
         val f = file(context, model)
         return f.isFile && f.length() == model.sizeBytes
     }
 
     /**
-     * Returns the verified model file, downloading it first if needed.
-     * [onProgress] receives a 0..1 fraction. Throws [CancellationException] when [isCancelled].
+     * Returns the verified model file, downloading it first if needed. Zipped models are verified
+     * as an archive, extracted and verified again. [onProgress] receives a 0..1 fraction.
+     * Throws [CancellationException] when [isCancelled].
      */
     fun ensure(
         context: Context,
-        model: AiModel,
+        model: ModelFile,
         onProgress: (Float) -> Unit,
         isCancelled: () -> Boolean,
     ): File {
         val target = file(context, model)
         if (isReady(context, model)) return target
         val part = File(target.parentFile, target.name + ".part")
-        part.delete()
+        val archive = File(target.parentFile, target.name + ".zip.part")
         var lastError: Exception? = null
         repeat(3) { attempt ->
+            part.delete()
+            archive.delete()
             try {
-                download(model, part, onProgress, isCancelled)
-                val hash = sha256(part)
-                if (!hash.equals(model.sha256, ignoreCase = true)) {
-                    part.delete()
-                    throw IOException("Checksum mismatch for ${model.displayName}")
+                val entry = model.archiveEntry
+                if (entry == null) {
+                    download(model, part, onProgress, isCancelled)
+                } else {
+                    download(model, archive, onProgress, isCancelled)
+                    verify(archive, model.archiveSha256!!, model.displayName)
+                    extract(archive, entry, part)
+                    archive.delete()
                 }
+                verify(part, model.sha256, model.displayName)
                 if (!part.renameTo(target)) throw IOException("Could not store ${model.displayName}")
                 return target
             } catch (e: CancellationException) {
                 part.delete()
+                archive.delete()
                 throw e
             } catch (e: Exception) {
                 lastError = e
                 part.delete()
+                archive.delete()
                 if (attempt < 2) Thread.sleep(1500L * (attempt + 1))
             }
         }
         throw IOException("Could not download ${model.displayName}: ${lastError?.message}", lastError)
     }
 
-    private fun download(model: AiModel, out: File, onProgress: (Float) -> Unit, isCancelled: () -> Boolean) {
+    private fun verify(file: File, expected: String, name: String) {
+        if (!sha256(file).equals(expected, ignoreCase = true)) throw IOException("Checksum mismatch for $name")
+    }
+
+    private fun extract(archive: File, entry: String, out: File) {
+        ZipFile(archive).use { zip ->
+            val e = zip.getEntry(entry) ?: throw IOException("Missing $entry in archive")
+            zip.getInputStream(e).use { input -> out.outputStream().use { input.copyTo(it, 1 shl 20) } }
+        }
+    }
+
+    private fun download(model: ModelFile, out: File, onProgress: (Float) -> Unit, isCancelled: () -> Boolean) {
         var url = URL(model.url)
         var conn: HttpURLConnection
         var redirects = 0
@@ -82,7 +103,7 @@ object ModelStore {
             break
         }
         try {
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: model.sizeBytes
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: model.downloadBytes
             conn.inputStream.use { input ->
                 out.outputStream().use { output ->
                     val buf = ByteArray(256 * 1024)

@@ -107,6 +107,8 @@ import io.github.mininxd.interpolate.engine.ModeFamily
 import io.github.mininxd.interpolate.engine.OutputCodec
 import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.ai.AiModel
+import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
+import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.VideoInfo
 import io.github.mininxd.interpolate.engine.VideoInterpolator
@@ -138,6 +140,8 @@ fun HomeScreen(viewModel: MainViewModel) {
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val busy = job is JobState.Queued || job is JobState.Running
+    val upscaleOnly = ui.targetFps == TargetFps.ORIGINAL
+    val displayFps = TargetFps.effective(ui.targetFps, ui.video?.fps)
 
     val interceptBack = busy ||
         job is JobState.Done || job is JobState.Failed || job is JobState.Cancelled ||
@@ -193,7 +197,10 @@ fun HomeScreen(viewModel: MainViewModel) {
                         0 -> LoadingCard()
                         1 -> PickCard(ui.probeError, pickFromGallery, pickFromFiles)
                         else -> if (video != null) {
-                            VideoCard(video, ui.thumbnail, ui.targetFps, enabled = !busy, onChange = pickFromGallery, onClear = viewModel::reset)
+                            VideoCard(
+                                video, ui.thumbnail, displayFps, ui.upscale, upscaleOnly,
+                                enabled = !busy, onChange = pickFromGallery, onClear = viewModel::reset,
+                            )
                         }
                     }
                 }
@@ -207,6 +214,13 @@ fun HomeScreen(viewModel: MainViewModel) {
                         targetFps = ui.targetFps,
                         sourceWidth = ui.video!!.width,
                         sourceHeight = ui.video!!.height,
+                        sourceFps = ui.video!!.fps,
+                        upscale = ui.upscale,
+                        upscaleModel = ui.upscaleModel,
+                        upscaleModelsReady = ui.upscaleModelsReady,
+                        lastUpscaleBackend = ui.lastUpscaleBackend,
+                        onUpscale = viewModel::setUpscale,
+                        onUpscaleModel = viewModel::setUpscaleModel,
                         hevcAvailable = ui.hevcAvailable,
                         modelsReady = ui.modelsReady,
                         lastBackend = ui.lastBackend,
@@ -222,10 +236,11 @@ fun HomeScreen(viewModel: MainViewModel) {
                 item(key = "job") {
                     Box(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
                         when (val j = job) {
-                            JobState.Idle -> StartButton(ui.targetFps, onClick = start)
-                            JobState.Queued -> ProgressCard(ui.targetFps, null, 0f, -1, Stage.PROCESSING, null, ui.mode, viewModel::cancel)
+                            JobState.Idle -> StartButton(displayFps, if (upscaleOnly) ui.upscale.factor else 0, onClick = start)
+                            JobState.Queued -> ProgressCard(displayFps, upscaleOnly, null, 0f, -1, Stage.PROCESSING, null, null, null, viewModel::cancel)
                             is JobState.Running -> ProgressCard(
-                                ui.targetFps, j.progress, j.renderFps, j.etaSeconds, j.stage, j.backend, ui.mode, viewModel::cancel,
+                                displayFps, upscaleOnly, j.progress, j.renderFps, j.etaSeconds, j.stage, j.backend, j.upscaleBackend,
+                                j.modelName, viewModel::cancel,
                             )
                             is JobState.Done -> DoneCard(
                                 j,
@@ -339,6 +354,8 @@ private fun VideoCard(
     video: VideoInfo,
     thumbnail: android.graphics.Bitmap?,
     targetFps: Int,
+    upscale: UpscaleFactor,
+    upscaleOnly: Boolean,
     enabled: Boolean,
     onChange: () -> Unit,
     onClear: () -> Unit,
@@ -375,7 +392,11 @@ private fun VideoCard(
                 contentColor = MaterialTheme.colorScheme.onPrimary,
             ) {
                 Text(
-                    "${video.fps?.let { formatFps(it) } ?: "?"} → $targetFps fps",
+                    buildString {
+                        val src = video.fps?.let { formatFps(it) } ?: "?"
+                        append(if (upscaleOnly) "$src fps" else "$src → $targetFps fps")
+                        if (upscale != UpscaleFactor.OFF) append(" · ${upscale.factor}×")
+                    },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -422,6 +443,13 @@ private fun OptionsCard(
     targetFps: Int,
     sourceWidth: Int,
     sourceHeight: Int,
+    sourceFps: Float?,
+    upscale: UpscaleFactor,
+    upscaleModel: UpscaleModel,
+    upscaleModelsReady: Set<UpscaleModel>,
+    lastUpscaleBackend: String?,
+    onUpscale: (UpscaleFactor) -> Unit,
+    onUpscaleModel: (UpscaleModel) -> Unit,
     hevcAvailable: Boolean,
     modelsReady: Set<AiModel>,
     lastBackend: Map<AiModel, String>,
@@ -433,10 +461,12 @@ private fun OptionsCard(
     onTargetFps: (Int) -> Unit,
     onSettingChanged: () -> Unit,
 ) {
-    val plan = remember(codec, targetFps, sourceWidth, sourceHeight) {
-        VideoInterpolator.planOutput(codec, sourceWidth, sourceHeight, targetFps)
+    val fps = TargetFps.effective(targetFps, sourceFps)
+    val plan = remember(codec, fps, sourceWidth, sourceHeight, upscale) {
+        VideoInterpolator.planOutput(codec, sourceWidth, sourceHeight, fps, upscale)
     }
-    val willDownscale = plan != null && (plan.width < sourceWidth * 0.95 || plan.height < sourceHeight * 0.95)
+    val willDownscale = upscale == UpscaleFactor.OFF && plan != null &&
+        (plan.width < sourceWidth * 0.95 || plan.height < sourceHeight * 0.95)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -447,7 +477,10 @@ private fun OptionsCard(
             Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
             ConnectedChoice(
-                options = TargetFps.OPTIONS.map { it to stringResource(R.string.fps_option, it) },
+                options = buildList {
+                    if (upscale != UpscaleFactor.OFF) add(TargetFps.ORIGINAL to stringResource(R.string.fps_original))
+                    TargetFps.OPTIONS.forEach { add(it to stringResource(R.string.fps_option, it)) }
+                },
                 selected = targetFps,
                 enabled = enabled,
                 onSelect = onTargetFps,
@@ -463,7 +496,29 @@ private fun OptionsCard(
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
-            ModePicker(mode, modelsReady, lastBackend, highQuality, enabled, onMode, onHighQuality, onSettingChanged)
+            if (targetFps == TargetFps.ORIGINAL) {
+                Text(
+                    stringResource(R.string.mode_off_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                ModePicker(mode, modelsReady, lastBackend, highQuality, enabled, onMode, onHighQuality, onSettingChanged)
+            }
+            Spacer(Modifier.height(18.dp))
+            UpscaleSection(
+                upscale = upscale,
+                model = upscaleModel,
+                modelsReady = upscaleModelsReady,
+                lastBackend = lastUpscaleBackend,
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                fps = fps,
+                plan = plan,
+                enabled = enabled,
+                onUpscale = onUpscale,
+                onModel = onUpscaleModel,
+            )
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.codec_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
@@ -482,6 +537,164 @@ private fun OptionsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UpscaleSection(
+    upscale: UpscaleFactor,
+    model: UpscaleModel,
+    modelsReady: Set<UpscaleModel>,
+    lastBackend: String?,
+    sourceWidth: Int,
+    sourceHeight: Int,
+    fps: Int,
+    plan: io.github.mininxd.interpolate.engine.EncoderPlan?,
+    enabled: Boolean,
+    onUpscale: (UpscaleFactor) -> Unit,
+    onModel: (UpscaleModel) -> Unit,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.upscale_title), style = MaterialTheme.typography.titleMedium)
+        Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
+    }
+    Spacer(Modifier.height(10.dp))
+    ConnectedChoice(
+        options = listOf(
+            UpscaleFactor.OFF to stringResource(R.string.upscale_off),
+            UpscaleFactor.X2 to stringResource(R.string.upscale_x2),
+            UpscaleFactor.X4 to stringResource(R.string.upscale_x4),
+        ),
+        selected = upscale,
+        enabled = enabled,
+        onSelect = onUpscale,
+    )
+    AnimatedVisibility(upscale != UpscaleFactor.OFF) {
+        Column {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.upscale_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.Info, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    stringResource(R.string.upscale_warning),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (plan != null) {
+                val reqW = sourceWidth * upscale.factor
+                val reqH = sourceHeight * upscale.factor
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringResource(R.string.upscale_output, plan.width, plan.height, fps),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                val capped = plan.width < reqW * 0.95 || plan.height < reqH * 0.95
+                if (capped) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (plan.width <= sourceWidth * 1.05) stringResource(R.string.upscale_no_gain, fps)
+                        else stringResource(R.string.upscale_capped, reqW, reqH, fps, plan.width, plan.height),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(stringResource(R.string.upscale_model_title), style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                UpscaleModel.entries.forEach { m ->
+                    UpscaleModelRow(
+                        model = m,
+                        selected = m == model,
+                        enabled = enabled,
+                        ready = m in modelsReady,
+                        lastBackend = lastBackend,
+                        onClick = { onModel(m) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun UpscaleModel.descRes(): Int = when (this) {
+    UpscaleModel.GENERAL_X4V3 -> R.string.upscale_model_general_desc
+    UpscaleModel.X4PLUS -> R.string.upscale_model_x4plus_desc
+    UpscaleModel.ANIME_6B -> R.string.upscale_model_anime_desc
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UpscaleModelRow(
+    model: UpscaleModel,
+    selected: Boolean,
+    enabled: Boolean,
+    ready: Boolean,
+    lastBackend: String?,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val corner by animateDpAsState(
+        targetValue = if (selected) 28.dp else 12.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "corner",
+    )
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(corner),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+            RadioButton(selected = selected, onClick = null, enabled = enabled)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(model.displayName, style = MaterialTheme.typography.titleSmall)
+                    if (model == UpscaleModel.DEFAULT) Tag(stringResource(R.string.recommended), MaterialTheme.colorScheme.primaryContainer)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(stringResource(model.descRes()), style = MaterialTheme.typography.bodySmall)
+                AnimatedVisibility(selected) {
+                    Column {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                lastBackend?.let { stringResource(R.string.backend_last, it) } ?: stringResource(R.string.backend_order),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (ready) stringResource(R.string.model_ready, model.license)
+                            else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.downloadBytes), model.license),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -729,7 +942,7 @@ private fun <T> ConnectedChoice(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StartButton(targetFps: Int, onClick: () -> Unit) {
+private fun StartButton(targetFps: Int, upscaleOnlyFactor: Int, onClick: () -> Unit) {
     val height = ButtonDefaults.LargeContainerHeight
     Button(
         onClick = onClick,
@@ -739,7 +952,10 @@ private fun StartButton(targetFps: Int, onClick: () -> Unit) {
     ) {
         Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(ButtonDefaults.iconSizeFor(height)))
         Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
-        Text(stringResource(R.string.start, targetFps), style = ButtonDefaults.textStyleFor(height))
+        Text(
+            if (upscaleOnlyFactor > 0) stringResource(R.string.start_upscale, upscaleOnlyFactor) else stringResource(R.string.start, targetFps),
+            style = ButtonDefaults.textStyleFor(height),
+        )
     }
 }
 
@@ -747,12 +963,14 @@ private fun StartButton(targetFps: Int, onClick: () -> Unit) {
 @Composable
 private fun ProgressCard(
     targetFps: Int,
+    upscaleOnly: Boolean,
     progress: Float?,
     renderFps: Float,
     etaSeconds: Long,
     stage: Stage,
     backend: String?,
-    mode: InterpolationMode,
+    upscaleBackend: String?,
+    modelName: String?,
     onCancel: () -> Unit,
 ) {
     Card(
@@ -770,20 +988,28 @@ private fun ProgressCard(
             Text(
                 when {
                     progress == null -> stringResource(R.string.queued)
-                    stage == Stage.DOWNLOADING_MODEL -> stringResource(R.string.downloading_model, mode.model?.displayName ?: "")
+                    stage == Stage.DOWNLOADING_MODEL -> stringResource(R.string.downloading_model, modelName ?: "")
                     stage == Stage.PREPARING_MODEL -> stringResource(R.string.preparing_title)
+                    upscaleOnly -> stringResource(R.string.working_upscale)
                     else -> stringResource(R.string.working, targetFps)
                 },
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 textAlign = TextAlign.Center,
             )
-            if (backend != null) {
+            val preparing = stage == Stage.PREPARING_MODEL
+            if (preparing && (upscaleBackend ?: backend) != null) {
                 Spacer(Modifier.height(8.dp))
-                BackendPill(
-                    if (stage == Stage.PREPARING_MODEL) stringResource(R.string.preparing_backend, backend)
-                    else stringResource(R.string.running_on, backend),
-                )
+                BackendPill(stringResource(R.string.preparing_backend, (upscaleBackend ?: backend)!!))
+            } else if (!preparing) {
+                if (backend != null) {
+                    Spacer(Modifier.height(8.dp))
+                    BackendPill(stringResource(R.string.running_on, backend))
+                }
+                if (upscaleBackend != null) {
+                    Spacer(Modifier.height(8.dp))
+                    BackendPill(stringResource(R.string.upscaling_on, upscaleBackend))
+                }
             }
             Spacer(Modifier.height(4.dp))
             AnimatedVisibility(progress != null && stage != Stage.PREPARING_MODEL) {
@@ -853,6 +1079,12 @@ private fun DoneCard(done: JobState.Done, onOpen: () -> Unit, onShare: () -> Uni
             if (modeName != null) {
                 Spacer(Modifier.height(8.dp))
                 BackendPill(if (done.backend != null) stringResource(R.string.ran_on, modeName, done.backend) else modeName)
+            }
+            if (done.upscale != UpscaleFactor.OFF && done.upscaleModel != null) {
+                Spacer(Modifier.height(8.dp))
+                BackendPill(
+                    stringResource(R.string.upscaled_with, done.upscale.factor, done.upscaleModel.displayName, done.upscaleBackend ?: "?"),
+                )
             }
             if (done.downscaled) {
                 Spacer(Modifier.height(6.dp))

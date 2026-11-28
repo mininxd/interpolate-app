@@ -23,6 +23,8 @@ import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.OutputStore
 import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.VideoInterpolator
+import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
+import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,7 +33,9 @@ import kotlin.coroutines.cancellation.CancellationException
 class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     private var lastNotify = 0L
-    private var targetFps = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT)
+    /** Frame rate shown in the notification (the source rate when only upscaling). */
+    private var targetFps = inputData.getInt(KEY_DISPLAY_FPS, inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT))
+    private val upscaleOnly = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT) == TargetFps.ORIGINAL
     private var stage = Stage.PROCESSING
     private var backendLabel: String? = null
 
@@ -45,8 +49,10 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
             codec = runCatching { OutputCodec.valueOf(inputData.getString(KEY_CODEC)!!) }.getOrDefault(OutputCodec.AVC),
             targetFps = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT),
             highQuality = inputData.getBoolean(KEY_HIGH_QUALITY, false),
+            upscale = runCatching { UpscaleFactor.valueOf(inputData.getString(KEY_UPSCALE)!!) }.getOrDefault(UpscaleFactor.OFF),
+            upscaleModel = runCatching { UpscaleModel.valueOf(inputData.getString(KEY_UPSCALE_MODEL)!!) }
+                .getOrDefault(UpscaleModel.DEFAULT),
         )
-        targetFps = options.targetFps
 
         runCatching { setForeground(foregroundInfo(0, indeterminate = true)) }
 
@@ -67,12 +73,15 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                                 KEY_FRAMES to p.framesWritten,
                                 KEY_STAGE to p.stage.name,
                                 KEY_BACKEND to p.backend?.label,
+                                KEY_UPSCALE_BACKEND to p.upscaleBackend?.label,
+                                KEY_MODEL_NAME to p.modelName,
                             ),
                         )
                         val now = System.currentTimeMillis()
-                        val changed = p.stage != stage || p.backend?.label != backendLabel
+                        val label = (if (p.stage == Stage.PREPARING_MODEL) p.upscaleBackend ?: p.backend else p.backend ?: p.upscaleBackend)?.label
+                        val changed = p.stage != stage || label != backendLabel
                         stage = p.stage
-                        backendLabel = p.backend?.label
+                        backendLabel = label
                         if (changed || now - lastNotify > 1000) {
                             lastNotify = now
                             setForegroundAsync(foregroundInfo((p.fraction * 100).toInt(), indeterminate = false))
@@ -87,13 +96,16 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                     KEY_OUTPUT to outUri.toString(),
                     KEY_OUT_WIDTH to result.width,
                     KEY_OUT_HEIGHT to result.height,
-                    KEY_SRC_WIDTH to result.sourceWidth,
-                    KEY_SRC_HEIGHT to result.sourceHeight,
+                    KEY_SRC_WIDTH to result.requestedWidth,
+                    KEY_SRC_HEIGHT to result.requestedHeight,
                     KEY_TARGET_FPS to result.targetFps,
                     KEY_FRAMES to result.frames,
                     KEY_AUDIO_SKIPPED to (result.hadAudio && !result.audioCopied),
-                    KEY_MODE to options.mode.name,
+                    KEY_MODE to (if (upscaleOnly) null else options.mode.name),
                     KEY_BACKEND to result.backend?.label,
+                    KEY_UPSCALE to options.upscale.name,
+                    KEY_UPSCALE_MODEL to options.upscaleModel.name,
+                    KEY_UPSCALE_BACKEND to result.upscaleBackend?.label,
                 ),
             )
         } catch (e: CancellationException) {
@@ -110,7 +122,10 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         val cancel = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
         val notification: Notification = NotificationCompat.Builder(applicationContext, InterpolateApp.CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(applicationContext.getString(R.string.notif_title, targetFps))
+            .setContentTitle(
+                if (upscaleOnly) applicationContext.getString(R.string.notif_title_upscale)
+                else applicationContext.getString(R.string.notif_title, targetFps),
+            )
             .setContentText(
                 when {
                     indeterminate -> applicationContext.getString(R.string.queued)
@@ -142,6 +157,11 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_CODEC = "codec"
         const val KEY_TARGET_FPS = "target_fps"
         const val KEY_HIGH_QUALITY = "high_quality"
+        const val KEY_DISPLAY_FPS = "display_fps"
+        const val KEY_UPSCALE = "upscale"
+        const val KEY_UPSCALE_MODEL = "upscale_model"
+        const val KEY_UPSCALE_BACKEND = "upscale_backend"
+        const val KEY_MODEL_NAME = "model_name"
         const val KEY_PROGRESS = "progress"
         const val KEY_RENDER_FPS = "render_fps"
         const val KEY_ETA = "eta"
@@ -157,7 +177,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_BACKEND = "backend"
         private const val NOTIFICATION_ID = 6060
 
-        fun enqueue(context: Context, input: Uri, name: String, options: InterpolationOptions) {
+        fun enqueue(context: Context, input: Uri, name: String, options: InterpolationOptions, displayFps: Int) {
             val request = OneTimeWorkRequestBuilder<InterpolateWorker>()
                 .setInputData(
                     workDataOf(
@@ -167,6 +187,9 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                         KEY_CODEC to options.codec.name,
                         KEY_TARGET_FPS to options.targetFps,
                         KEY_HIGH_QUALITY to options.highQuality,
+                        KEY_UPSCALE to options.upscale.name,
+                        KEY_UPSCALE_MODEL to options.upscaleModel.name,
+                        KEY_DISPLAY_FPS to displayFps,
                     ),
                 )
                 .build()

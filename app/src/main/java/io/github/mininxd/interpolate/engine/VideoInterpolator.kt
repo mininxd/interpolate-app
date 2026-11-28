@@ -16,7 +16,11 @@ import android.util.Log
 import android.view.Surface
 import io.github.mininxd.interpolate.engine.ai.AiBackend
 import io.github.mininxd.interpolate.engine.ai.AiInterpolator
+import io.github.mininxd.interpolate.engine.ai.AiUpscaler
+import io.github.mininxd.interpolate.engine.ai.ModelFile
 import io.github.mininxd.interpolate.engine.ai.ModelStore
+import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
+import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.coroutines.cancellation.CancellationException
@@ -31,6 +35,12 @@ enum class OutputCodec(val mime: String) {
 object TargetFps {
     val OPTIONS = listOf(60, 90, 120)
     const val DEFAULT = 60
+    /** Keep the source frame rate: no interpolation, only upscaling. */
+    const val ORIGINAL = 0
+
+    /** Frame rate the encoder will run at for [target] and a source of [sourceFps]. */
+    fun effective(target: Int, sourceFps: Float?): Int =
+        if (target == ORIGINAL) (sourceFps ?: 30f).roundToInt().coerceIn(1, 240) else target
 }
 
 data class EncoderPlan(val mime: String, val width: Int, val height: Int)
@@ -41,6 +51,9 @@ data class InterpolationOptions(
     val targetFps: Int = TargetFps.DEFAULT,
     /** Block Matching: add the bidirectional 1/4 refinement. RIFE: recursive instead of one run per pair. */
     val highQuality: Boolean = false,
+    /** Real-ESRGAN pass on every output frame, after interpolation. */
+    val upscale: UpscaleFactor = UpscaleFactor.OFF,
+    val upscaleModel: UpscaleModel = UpscaleModel.DEFAULT,
 )
 
 /** What the pipeline is doing right now. */
@@ -54,6 +67,10 @@ data class InterpolationProgress(
     val stage: Stage = Stage.PROCESSING,
     /** Accelerator in use (or being tried while [stage] is PREPARING_MODEL); null for GPU shader modes. */
     val backend: AiBackend? = null,
+    /** Model being downloaded or loaded while [stage] is not PROCESSING. */
+    val modelName: String? = null,
+    /** Accelerator running the upscaler, when upscaling. */
+    val upscaleBackend: AiBackend? = null,
 )
 
 data class InterpolationResult(
@@ -67,10 +84,14 @@ data class InterpolationResult(
     val audioCopied: Boolean,
     val hadAudio: Boolean,
     val backend: AiBackend? = null,
+    val upscaleBackend: AiBackend? = null,
+    /** Size asked for: the source size times the upscale factor. */
+    val requestedWidth: Int = sourceWidth,
+    val requestedHeight: Int = sourceHeight,
 ) {
     /** True when the encoder had to shrink the frame to keep the requested frame rate. */
     val downscaled: Boolean
-        get() = width < sourceWidth * 0.95 || height < sourceHeight * 0.95
+        get() = width < requestedWidth * 0.95 || height < requestedHeight * 0.95
 }
 
 /**
@@ -104,6 +125,8 @@ class VideoInterpolator(
         var decoderSurface: Surface? = null
         var muxer: MediaMuxer? = null
         var ai: AiInterpolator? = null
+        var upNet: AiUpscaler? = null
+        var upscaler: Upscaler? = null
         val callbackThread = HandlerThread("interpolate-frames").apply { start() }
         var success = false
         try {
@@ -118,6 +141,17 @@ class VideoInterpolator(
             val srcH = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val rotation = if (inFormat.containsKey(MediaFormat.KEY_ROTATION)) inFormat.getInteger(MediaFormat.KEY_ROTATION) else 0
             val durationUs = if (inFormat.containsKey(MediaFormat.KEY_DURATION)) inFormat.getLong(MediaFormat.KEY_DURATION) else 0L
+            val keepTiming = options.targetFps == TargetFps.ORIGINAL
+            val sourceFps = runCatching { inFormat.getNumber(MediaFormat.KEY_FRAME_RATE)?.toFloat() }.getOrNull()
+                ?.takeIf { it > 0f }
+                ?: VideoProbe.frameRateFromCount(context, input, durationUs)
+            val fps = TargetFps.effective(options.targetFps, sourceFps)
+            // Without interpolation the frames are passed through, so no motion or AI work is needed.
+            val mode = if (keepTiming) InterpolationMode.DUPLICATE else options.mode
+            val upscale = options.upscale
+            if (keepTiming && upscale == UpscaleFactor.OFF) throw IllegalArgumentException("Pick a frame rate or an upscale factor")
+            val reqW = srcW * upscale.factor
+            val reqH = srcH * upscale.factor
 
             // ---- Audio (passthrough) ----
             var audioFormat: MediaFormat? = null
@@ -137,37 +171,50 @@ class VideoInterpolator(
             }
 
             // ---- AI model (download once, then pick an accelerator) ----
-            val model = options.mode.model
+            val model = mode.model
+            val upModel = options.upscaleModel.takeIf { upscale != UpscaleFactor.OFF }
+            checkMemory(listOfNotNull(model, upModel))
             if (model != null) {
                 val file = ModelStore.ensure(
                     context, model,
-                    onProgress = { f -> onProgress(InterpolationProgress(f, 0, 0f, -1, Stage.DOWNLOADING_MODEL)) },
+                    onProgress = { f -> onProgress(InterpolationProgress(f, 0, 0f, -1, Stage.DOWNLOADING_MODEL, modelName = model.displayName)) },
                     isCancelled = isCancelled,
                 )
                 if (isCancelled()) throw CancellationException("Cancelled")
-                checkMemory(model)
                 ai = AiInterpolator.create(context, model, file) { backend ->
-                    onProgress(InterpolationProgress(0f, 0, 0f, -1, Stage.PREPARING_MODEL, backend))
+                    onProgress(InterpolationProgress(0f, 0, 0f, -1, Stage.PREPARING_MODEL, backend, model.displayName))
                 }
             }
             val backend = ai?.backend
+            if (upModel != null) {
+                val file = ModelStore.ensure(
+                    context, upModel,
+                    onProgress = { f -> onProgress(InterpolationProgress(f, 0, 0f, -1, Stage.DOWNLOADING_MODEL, backend, upModel.displayName)) },
+                    isCancelled = isCancelled,
+                )
+                if (isCancelled()) throw CancellationException("Cancelled")
+                upNet = AiUpscaler.create(context, upModel, file) { b ->
+                    onProgress(InterpolationProgress(0f, 0, 0f, -1, Stage.PREPARING_MODEL, backend, upModel.displayName, b))
+                }
+            }
+            val upscaleBackend = upNet?.backend
 
             // ---- Encoder ----
-            val picked = pickEncoder(options.codec.mime, srcW, srcH, options.targetFps)
+            val picked = pickEncoder(options.codec.mime, reqW, reqH, fps)
                 ?.let { options.codec.mime to it }
-                ?: pickEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, srcW, srcH, options.targetFps)
+                ?: pickEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, reqW, reqH, fps)
                     ?.let { MediaFormat.MIMETYPE_VIDEO_AVC to it }
-                ?: throw IllegalStateException("No encoder can handle this resolution at ${options.targetFps} fps")
+                ?: throw IllegalStateException("No encoder can handle this resolution at $fps fps")
             val outMime = picked.first
             val (encoderName, outSize) = picked.second
             val (outW, outH) = outSize
             val enc = MediaCodec.createByCodecName(encoderName)
             encoder = enc
-            val bitrate = chooseBitrate(enc.codecInfo, outMime, outW, outH, options.targetFps)
+            val bitrate = chooseBitrate(enc.codecInfo, outMime, outW, outH, fps)
             val outFormat = MediaFormat.createVideoFormat(outMime, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, options.targetFps)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
             enc.configure(outFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -178,9 +225,17 @@ class VideoInterpolator(
             // ---- GL ----
             val eglCore = EglCore(inputSurface)
             egl = eglCore
-            val gl = FrameRenderer(srcW, srcH, outW, outH, options.mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
+            val up = upNet?.let { Upscaler(srcW, srcH, outW, outH, it) }
+            upscaler = up
+            // With upscaling, frames are composed at source size into the upscaler's buffer first.
+            val gl = if (up != null) {
+                FrameRenderer(srcW, srcH, srcW, srcH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
+                    .also { it.outputFbo = up.base.fbo }
+            } else {
+                FrameRenderer(srcW, srcH, outW, outH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
+            }
             renderer = gl
-            val driver = ai?.let { AiDriver(options.mode, options.highQuality, it, gl) }
+            val driver = ai?.let { AiDriver(mode, options.highQuality, it, gl) }
             fun ingest(matrix: FloatArray) {
                 gl.ingest(matrix)
                 driver?.push(gl.readAiInput())
@@ -205,7 +260,7 @@ class VideoInterpolator(
             if (rotation != 0) mux.setOrientationHint(rotation)
 
             val state = MuxState(mux, audioExtractor, audioFormat)
-            val frameIntervalUs = 1_000_000.0 / options.targetFps
+            val frameIntervalUs = 1_000_000.0 / fps
             val texMatrix = FloatArray(16)
             val info = MediaCodec.BufferInfo()
             val startClock = SystemClock.elapsedRealtime()
@@ -224,6 +279,7 @@ class VideoInterpolator(
             fun outTime(): Double = firstPts + outIndex * frameIntervalUs
 
             fun emit(ptsUs: Long) {
+                up?.present(isCancelled)
                 eglCore.setPresentationTime(ptsUs)
                 eglCore.swapBuffers()
                 framesWritten++
@@ -236,7 +292,7 @@ class VideoInterpolator(
                     val rate = framesWritten / elapsed
                     val totalFrames = durationUs / frameIntervalUs
                     val eta = if (rate > 0 && durationUs > 0) ((totalFrames - framesWritten) / rate).roundToLong().coerceAtLeast(0) else -1
-                    onProgress(InterpolationProgress(fraction, framesWritten, rate, eta, Stage.PROCESSING, backend))
+                    onProgress(InterpolationProgress(fraction, framesWritten, rate, eta, Stage.PROCESSING, backend, upscaleBackend = upscaleBackend))
                 }
             }
 
@@ -269,7 +325,19 @@ class VideoInterpolator(
                             missedFrames = 0
                             st.updateTexImage()
                             st.getTransformMatrix(texMatrix)
-                            if (!havePrev) {
+                            if (keepTiming) {
+                                // No interpolation: every decoded frame is written at its own time.
+                                if (!havePrev || pts > prevPts) {
+                                    ingest(texMatrix)
+                                    gl.advance()
+                                    if (!havePrev) firstPts = pts
+                                    if (havePrev) lastDelta = pts - prevPts
+                                    havePrev = true
+                                    prevPts = pts
+                                    gl.renderOutput(0f, usePrevOnly = true)
+                                    emit(pts)
+                                }
+                            } else if (!havePrev) {
                                 ingest(texMatrix)
                                 gl.advance()
                                 havePrev = true
@@ -306,7 +374,7 @@ class VideoInterpolator(
 
             // Tail: hold the last source frame for its own duration.
             val endPts = prevPts + lastDelta.coerceAtLeast(1)
-            while (outTime() < endPts) {
+            while (!keepTiming && outTime() < endPts) {
                 if (isCancelled()) throw CancellationException("Cancelled")
                 gl.renderOutput(0f, usePrevOnly = true)
                 emit(outTime().roundToLong())
@@ -324,12 +392,15 @@ class VideoInterpolator(
                 height = outH,
                 sourceWidth = srcW,
                 sourceHeight = srcH,
-                targetFps = options.targetFps,
+                targetFps = fps,
                 frames = framesWritten,
                 durationUs = (endPts - firstPts),
                 audioCopied = state.audioTrack >= 0,
                 hadAudio = audioFormat != null,
                 backend = backend,
+                upscaleBackend = upscaleBackend,
+                requestedWidth = reqW,
+                requestedHeight = reqH,
             )
         } finally {
             runCatching { decoder?.stop() }
@@ -338,10 +409,12 @@ class VideoInterpolator(
             runCatching { encoder?.release() }
             runCatching { muxer?.release() }
             runCatching { renderer?.release() }
+            runCatching { upscaler?.release() }
             runCatching { decoderSurface?.release() }
             runCatching { surfaceTexture?.release() }
             runCatching { egl?.release() }
             runCatching { ai?.close() }
+            runCatching { upNet?.close() }
             runCatching { encoderSurface?.release() }
             runCatching { extractor.release() }
             runCatching { audioExtractor?.release() }
@@ -354,15 +427,17 @@ class VideoInterpolator(
      * Fails early with a clear message when the model clearly will not fit, instead of letting the
      * system kill the process halfway through (which would also make WorkManager retry the job).
      */
-    private fun checkMemory(model: io.github.mininxd.interpolate.engine.ai.AiModel) {
+    private fun checkMemory(models: List<ModelFile>) {
+        if (models.isEmpty()) return
         val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return
         val info = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val needed = model.workingMemoryBytes + (300L shl 20)
+        val needed = models.sumOf { it.workingMemoryBytes } + (300L shl 20)
         if (info.availMem < needed) {
             val mb = { b: Long -> (b shr 20).toString() }
+            val names = models.joinToString(" + ") { it.displayName }
             throw IllegalStateException(
-                "${model.displayName} needs about ${mb(needed)} MB of free memory, but only ${mb(info.availMem)} MB is " +
-                    "available. Close other apps, or try RIFE or a GPU shader mode.",
+                "$names needs about ${mb(needed)} MB of free memory, but only ${mb(info.availMem)} MB is " +
+                    "available. Close other apps, or pick a smaller model or a GPU shader mode.",
             )
         }
     }
@@ -567,7 +642,9 @@ class VideoInterpolator(
          * Predicts the output size/mime the encoder will actually use at [fps].
          * Falls back to H.264 if the preferred codec cannot handle the request.
          */
-        fun planOutput(codec: OutputCodec, width: Int, height: Int, fps: Int): EncoderPlan? {
+        fun planOutput(codec: OutputCodec, width: Int, height: Int, fps: Int, upscale: UpscaleFactor = UpscaleFactor.OFF): EncoderPlan? {
+            val width = width * upscale.factor
+            val height = height * upscale.factor
             pickEncoder(codec.mime, width, height, fps)?.let { (_, size) ->
                 return EncoderPlan(codec.mime, size.first, size.second)
             }
