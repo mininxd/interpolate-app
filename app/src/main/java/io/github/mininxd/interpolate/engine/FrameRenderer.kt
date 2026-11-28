@@ -17,6 +17,7 @@ internal enum class AiLayer { PREV, NEXT, AI }
  * @param srcHeight decoded frame height
  * @param outWidth  encoder surface width
  * @param outHeight encoder surface height
+ * @param highQuality Block Matching only: bidirectional 1/4 refinement
  * @param aiWidth   network input width for AI modes (0 otherwise)
  * @param aiHeight  network input height for AI modes (0 otherwise)
  */
@@ -26,6 +27,7 @@ internal class FrameRenderer(
     private val outWidth: Int,
     private val outHeight: Int,
     private val mode: InterpolationMode,
+    private val highQuality: Boolean = false,
     private val aiWidth: Int = 0,
     private val aiHeight: Int = 0,
 ) {
@@ -42,9 +44,11 @@ internal class FrameRenderer(
     )
 
     private val isAi = mode.family == ModeFamily.AI
-    private val usesCoarseMotion = mode == InterpolationMode.MOTION || mode == InterpolationMode.MOTION_HQ || isAi
-    private val usesHq = mode == InterpolationMode.MOTION_HQ
-    private val usesFlow = mode == InterpolationMode.OPTICAL_FLOW
+    private val usesCoarseMotion = mode == InterpolationMode.BLOCK_MATCHING || isAi
+    private val usesHq = mode == InterpolationMode.BLOCK_MATCHING && highQuality
+    private val usesSplat = mode == InterpolationMode.SPLATTING
+    private val usesFlow = mode == InterpolationMode.OPTICAL_FLOW || usesSplat
+    private val usesPhase = mode == InterpolationMode.PHASE_BASED
 
     private val programs = ArrayList<Int>()
     private fun prog(fragment: String) = GlUtil.program(Shaders.VERTEX, fragment).also { programs += it }
@@ -61,6 +65,13 @@ internal class FrameRenderer(
     private val lkProgram = if (usesFlow) prog(Shaders.FLOW_LK) else 0
     private val flowCompositeProgram = if (usesFlow) prog(Shaders.COMPOSITE_FLOW) else 0
     private val aiProgram = if (isAi) prog(Shaders.COMPOSITE_AI) else 0
+    private val importanceProgram = if (usesSplat) prog(Shaders.IMPORTANCE) else 0
+    private val splatProgram = if (usesSplat) prog(Shaders.SPLAT) else 0
+    private val lumaBoxProgram = if (usesPhase) prog(Shaders.LUMA_BOX) else 0
+    private val boxPhaseProgram = if (usesPhase && boxProgram == 0) prog(Shaders.COPY_2D) else boxProgram
+    private val rieszProgram = if (usesPhase) prog(Shaders.RIESZ) else 0
+    private val phaseBandProgram = if (usesPhase) prog(Shaders.PHASE_BAND) else 0
+    private val phaseCompositeProgram = if (usesPhase) prog(Shaders.PHASE_COMPOSITE) else 0
 
     private val lowWidth = maxOf(8, srcWidth / Shaders.MOTION_SCALE)
     private val lowHeight = maxOf(8, srcHeight / Shaders.MOTION_SCALE)
@@ -104,6 +115,26 @@ internal class FrameRenderer(
     private val flowPing = flowLevels.map { (w, h) -> target(w, h, GLES20.GL_NEAREST) }
     private val flowPong = flowLevels.map { (w, h) -> target(w, h, GLES20.GL_NEAREST) }
     private var flowResult: RenderTarget? = null
+
+    // Splatting: forward flow (at prev pixels) in its own ping-pong set, plus importance maps.
+    private val flowPingF = if (usesSplat) flowLevels.map { (w, h) -> target(w, h, GLES20.GL_NEAREST) } else emptyList()
+    private val flowPongF = if (usesSplat) flowLevels.map { (w, h) -> target(w, h, GLES20.GL_NEAREST) } else emptyList()
+    private var flowForward: RenderTarget? = null
+    private val importanceF = if (usesSplat) target(quarterWidth, quarterHeight, GLES20.GL_NEAREST) else null
+    private val importanceB = if (usesSplat) target(quarterWidth, quarterHeight, GLES20.GL_NEAREST) else null
+
+    // Phase-based: Gaussian luma pyramid (1/2 .. 1/32) and Riesz bands (1/2 .. 1/16) per frame slot.
+    private val phaseSizes = if (usesPhase) {
+        generateSequence(maxOf(8, srcWidth / 2) to maxOf(8, srcHeight / 2)) { (w, h) -> maxOf(4, w / 2) to maxOf(4, h / 2) }
+            .take(PHASE_LEVELS + 1)
+            .toList()
+    } else {
+        emptyList()
+    }
+    private val gauss: Array<List<RenderTarget>> = if (usesPhase) Array(2) { phaseSizes.map { (w, h) -> target(w, h) } } else emptyArray()
+    private val riesz: Array<List<RenderTarget>> =
+        if (usesPhase) Array(2) { phaseSizes.take(PHASE_LEVELS).map { (w, h) -> target(w, h) } } else emptyArray()
+    private val phaseRec = phaseSizes.take(PHASE_LEVELS).map { (w, h) -> target(w, h) }
 
     // AI: source frames at network resolution, network output texture, readback buffer.
     private val aiSmall = if (isAi) pairOf(aiWidth, aiHeight) else emptyArray()
@@ -159,6 +190,25 @@ internal class FrameRenderer(
                 box(levels[i - 1], levels[i], spread = 0.5f)
             }
         }
+        if (usesPhase) {
+            val g = gauss[next]
+            g[0].bind()
+            GLES20.glUseProgram(lumaBoxProgram)
+            bindTexture(lumaBoxProgram, "uTex", 0, frames[next].texture)
+            GLES20.glUniform2f(loc(lumaBoxProgram, "uSrcTexel"), 1f / srcWidth, 1f / srcHeight)
+            GLES20.glUniform1f(loc(lumaBoxProgram, "uSpread"), 0.5f)
+            draw(lumaBoxProgram)
+            for (i in 1 until g.size) box(g[i - 1], g[i], spread = 0.5f, program = boxPhaseProgram)
+            for (i in 0 until PHASE_LEVELS) {
+                val out = riesz[next][i]
+                out.bind()
+                GLES20.glUseProgram(rieszProgram)
+                bindTexture(rieszProgram, "uFine", 0, g[i].texture)
+                bindTexture(rieszProgram, "uCoarse", 1, g[i + 1].texture)
+                GLES20.glUniform2f(loc(rieszProgram, "uTexel"), 1f / out.width, 1f / out.height)
+                draw(rieszProgram)
+            }
+        }
         if (isAi) {
             val spread = 0.25f * maxOf(srcWidth.toFloat() / aiWidth, srcHeight.toFloat() / aiHeight).coerceAtLeast(1f)
             box(frames[next], aiSmall[next], spread)
@@ -173,13 +223,13 @@ internal class FrameRenderer(
         pairValid = false
     }
 
-    private fun box(src: RenderTarget, dst: RenderTarget, spread: Float) {
+    private fun box(src: RenderTarget, dst: RenderTarget, spread: Float, program: Int = boxProgram) {
         dst.bind()
-        GLES20.glUseProgram(boxProgram)
-        bindTexture(boxProgram, "uTex", 0, src.texture)
-        GLES20.glUniform2f(loc(boxProgram, "uSrcTexel"), 1f / src.width, 1f / src.height)
-        GLES20.glUniform1f(loc(boxProgram, "uSpread"), spread)
-        draw(boxProgram)
+        GLES20.glUseProgram(program)
+        bindTexture(program, "uTex", 0, src.texture)
+        GLES20.glUniform2f(loc(program, "uSrcTexel"), 1f / src.width, 1f / src.height)
+        GLES20.glUniform1f(loc(program, "uSpread"), spread)
+        draw(program)
     }
 
     private fun preparePair() {
@@ -193,7 +243,16 @@ internal class FrameRenderer(
             refine(lumas4[prev], lumas4[next], mvSmooth!!, refFwd!!)
             refine(lumas4[next], lumas4[prev], mvSmoothBack, refBwd!!)
         }
-        if (usesFlow) estimateFlow()
+        if (usesFlow) {
+            // d with next(x) ≈ prev(x + d): defined at next-frame pixels.
+            flowResult = estimateFlow(prev, next, flowPing, flowPong)
+        }
+        if (usesSplat) {
+            // F with prev(x) ≈ next(x + F): defined at prev-frame pixels.
+            flowForward = estimateFlow(next, prev, flowPingF, flowPongF)
+            importance(lumas4[prev], lumas4[next], flowForward!!, importanceF!!)
+            importance(lumas4[next], lumas4[prev], flowResult!!, importanceB!!)
+        }
         pairValid = true
         GlUtil.check("preparePair")
     }
@@ -229,14 +288,27 @@ internal class FrameRenderer(
         smooth(raw, out)
     }
 
-    /** Coarse-to-fine Lucas-Kanade, [FLOW_ITERATIONS] iterations per level. */
-    private fun estimateFlow() {
+    private fun importance(src: RenderTarget, dst: RenderTarget, flow: RenderTarget, out: RenderTarget) {
+        out.bind()
+        GLES20.glUseProgram(importanceProgram)
+        bindTexture(importanceProgram, "uSrc", 0, src.texture)
+        bindTexture(importanceProgram, "uDst", 1, dst.texture)
+        bindTexture(importanceProgram, "uFlow", 2, flow.texture)
+        GLES20.glUniform2f(loc(importanceProgram, "uFull"), srcWidth.toFloat(), srcHeight.toFloat())
+        draw(importanceProgram)
+    }
+
+    /**
+     * Coarse-to-fine Lucas-Kanade, [FLOW_ITERATIONS] iterations per level. Finds d with
+     * frame[b](x) ≈ frame[a](x + d).
+     */
+    private fun estimateFlow(a: Int, b: Int, ping: List<RenderTarget>, pong: List<RenderTarget>): RenderTarget? {
         var current: RenderTarget? = null
         for (level in flowLevels.indices.reversed()) {
-            val prevLuma = pyramids[prev][level]
-            val nextLuma = pyramids[next][level]
+            val prevLuma = pyramids[a][level]
+            val nextLuma = pyramids[b][level]
             repeat(FLOW_ITERATIONS) { iter ->
-                val out = if ((level + iter) % 2 == 0) flowPing[level] else flowPong[level]
+                val out = if ((level + iter) % 2 == 0) ping[level] else pong[level]
                 out.bind()
                 GLES20.glUseProgram(lkProgram)
                 bindTexture(lkProgram, "uPrev", 0, prevLuma.texture)
@@ -251,7 +323,32 @@ internal class FrameRenderer(
                 current = out
             }
         }
-        flowResult = current
+        return current
+    }
+
+    private fun renderPhase(phase: Float) {
+        for (level in PHASE_LEVELS - 1 downTo 0) {
+            val out = phaseRec[level]
+            out.bind()
+            GLES20.glUseProgram(phaseBandProgram)
+            bindTexture(phaseBandProgram, "uRp", 0, riesz[prev][level].texture)
+            bindTexture(phaseBandProgram, "uRn", 1, riesz[next][level].texture)
+            val top = level == PHASE_LEVELS - 1
+            bindTexture(phaseBandProgram, "uBase", 2, if (top) gauss[prev][PHASE_LEVELS].texture else phaseRec[level + 1].texture)
+            bindTexture(phaseBandProgram, "uBaseN", 3, gauss[next][PHASE_LEVELS].texture)
+            GLES20.glUniform1f(loc(phaseBandProgram, "uBaseIsGauss"), if (top) 1f else 0f)
+            GLES20.glUniform1f(loc(phaseBandProgram, "uT"), phase)
+            draw(phaseBandProgram)
+        }
+        bindOutput()
+        GLES20.glUseProgram(phaseCompositeProgram)
+        bindTexture(phaseCompositeProgram, "uPrev", 0, frames[prev].texture)
+        bindTexture(phaseCompositeProgram, "uNext", 1, frames[next].texture)
+        bindTexture(phaseCompositeProgram, "uRec", 2, phaseRec[0].texture)
+        bindTexture(phaseCompositeProgram, "uGp", 3, gauss[prev][0].texture)
+        bindTexture(phaseCompositeProgram, "uGn", 4, gauss[next][0].texture)
+        GLES20.glUniform1f(loc(phaseCompositeProgram, "uT"), phase)
+        draw(phaseCompositeProgram)
     }
 
     /**
@@ -262,10 +359,28 @@ internal class FrameRenderer(
         var phase = if (usePrevOnly) 0f else t.coerceIn(0f, 1f)
         if (mode == InterpolationMode.DUPLICATE || isAi) phase = if (phase < 0.5f) 0f else 1f
         val synthesize = !usePrevOnly && phase > 0.001f && phase < 0.999f
-        if (synthesize && mode != InterpolationMode.BLEND) preparePair()
+        if (synthesize && mode != InterpolationMode.BLEND && !usesPhase) preparePair()
 
+        if (synthesize && usesPhase) {
+            renderPhase(phase)
+            GlUtil.check("renderOutput")
+            return
+        }
         bindOutput()
         when {
+            synthesize && usesSplat && flowResult != null && flowForward != null -> {
+                GLES20.glUseProgram(splatProgram)
+                bindTexture(splatProgram, "uPrev", 0, frames[prev].texture)
+                bindTexture(splatProgram, "uNext", 1, frames[next].texture)
+                bindTexture(splatProgram, "uFlowF", 2, flowForward!!.texture)
+                bindTexture(splatProgram, "uFlowB", 3, flowResult!!.texture)
+                bindTexture(splatProgram, "uZF", 4, importanceF!!.texture)
+                bindTexture(splatProgram, "uZB", 5, importanceB!!.texture)
+                GLES20.glUniform2f(loc(splatProgram, "uFlowSize"), quarterWidth.toFloat(), quarterHeight.toFloat())
+                GLES20.glUniform2f(loc(splatProgram, "uFull"), srcWidth.toFloat(), srcHeight.toFloat())
+                GLES20.glUniform1f(loc(splatProgram, "uT"), phase)
+                draw(splatProgram)
+            }
             synthesize && usesHq -> {
                 GLES20.glUseProgram(hqProgram)
                 bindTexture(hqProgram, "uPrev", 0, frames[prev].texture)
@@ -280,7 +395,7 @@ internal class FrameRenderer(
                 GLES20.glUniform1f(loc(hqProgram, "uT"), phase)
                 draw(hqProgram)
             }
-            synthesize && usesFlow && flowResult != null -> {
+            synthesize && mode == InterpolationMode.OPTICAL_FLOW && flowResult != null -> {
                 val flow = flowResult!!
                 GLES20.glUseProgram(flowCompositeProgram)
                 bindTexture(flowCompositeProgram, "uPrev", 0, frames[prev].texture)
@@ -292,7 +407,7 @@ internal class FrameRenderer(
                 draw(flowCompositeProgram)
             }
             else -> {
-                val useMotion = synthesize && mode == InterpolationMode.MOTION
+                val useMotion = synthesize && mode == InterpolationMode.BLOCK_MATCHING
                 GLES20.glUseProgram(compositeProgram)
                 bindTexture(compositeProgram, "uPrev", 0, frames[prev].texture)
                 bindTexture(compositeProgram, "uNext", 1, frames[if (usePrevOnly) prev else next].texture)
@@ -447,5 +562,6 @@ internal class FrameRenderer(
     private companion object {
         const val FLOW_LEVELS = 4
         const val FLOW_ITERATIONS = 3
+        const val PHASE_LEVELS = 4
     }
 }

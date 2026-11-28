@@ -70,6 +70,8 @@ data class UiState(
     val mode: InterpolationMode = InterpolationMode.DEFAULT,
     val codec: OutputCodec = OutputCodec.AVC,
     val targetFps: Int = TargetFps.DEFAULT,
+    /** Speed/quality switch for modes with [InterpolationMode.hasQualityOption]. */
+    val highQuality: Boolean = false,
     val hevcAvailable: Boolean = false,
     /** Models already downloaded to the device. */
     val modelsReady: Set<AiModel> = emptySet(),
@@ -84,6 +86,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             mode = prefs.getString(PREF_MODE, null)
                 ?.let { runCatching { InterpolationMode.valueOf(it) }.getOrNull() }
                 ?: InterpolationMode.DEFAULT,
+            highQuality = prefs.getBoolean(PREF_HIGH_QUALITY, false),
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -153,6 +156,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString(PREF_MODE, mode.name).apply()
         _ui.update { it.copy(mode = mode) }
     }
+    fun setHighQuality(value: Boolean) {
+        prefs.edit().putBoolean(PREF_HIGH_QUALITY, value).apply()
+        _ui.update { it.copy(highQuality = value) }
+    }
     fun setCodec(codec: OutputCodec) = _ui.update { it.copy(codec = codec) }
     fun setTargetFps(fps: Int) = _ui.update { it.copy(targetFps = fps) }
 
@@ -164,7 +171,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             getApplication(),
             video.uri,
             video.name,
-            InterpolationOptions(mode = state.mode, codec = state.codec, targetFps = state.targetFps),
+            InterpolationOptions(
+                mode = state.mode,
+                codec = state.codec,
+                targetFps = state.targetFps,
+                highQuality = state.highQuality && state.mode.hasQualityOption,
+            ),
         )
     }
 
@@ -195,6 +207,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val PREFS = "interpolate"
         const val PREF_DISMISSED_JOB = "dismissed_job"
         const val PREF_MODE = "mode"
+        const val PREF_HIGH_QUALITY = "high_quality"
         const val PREF_BACKEND = "backend_"
     }
 }

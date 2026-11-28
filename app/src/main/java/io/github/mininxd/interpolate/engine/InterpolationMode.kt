@@ -2,47 +2,54 @@ package io.github.mininxd.interpolate.engine
 
 import io.github.mininxd.interpolate.engine.ai.AiModel
 
-/** How a mode synthesizes in-between frames. */
+/** Where a mode runs: OpenGL ES shaders only, or a neural network through LiteRT. */
 enum class ModeFamily { CLASSIC, AI }
 
 /**
- * Every interpolation mode the app offers.
+ * The eight interpolation modes.
  *
- * [experimental] is set for anything that is approximate in a way users should know about:
- * heuristics that can produce visible artifacts, or AI modes whose output is only partly
- * produced by the network (see each mode's description string).
+ * [experimental] marks modes that are simplified or approximate versions of the technique they
+ * are named after (see each mode's description string for exactly what is implemented).
+ * [hasQualityOption] modes offer a speed/quality switch ([InterpolationOptions.highQuality]).
  */
 enum class InterpolationMode(
     val family: ModeFamily,
     val experimental: Boolean,
     val model: AiModel? = null,
+    val hasQualityOption: Boolean = false,
 ) {
-    /** Repeats the nearest source frame. No new image content, just a constant frame rate. */
+    /** Frame Duplication (Nearest-Neighbor): repeats the nearest source frame. */
     DUPLICATE(ModeFamily.CLASSIC, experimental = false),
 
-    /** Cross-fades neighbouring frames. */
+    /** Frame Blending (Linear / Cross-Dissolve). */
     BLEND(ModeFamily.CLASSIC, experimental = false),
 
-    /** Block-matching motion compensation on a 1/8 luma copy (the default). */
-    MOTION(ModeFamily.CLASSIC, experimental = false),
+    /**
+     * Block Matching (MEMC / EPZS-style): 1/8 block search with motion-compensated warp.
+     * High quality adds a candidate-based 1/4 refinement in both directions.
+     */
+    BLOCK_MATCHING(ModeFamily.CLASSIC, experimental = false, hasQualityOption = true),
 
-    /** Two-level block matching (1/8 then 1/4), bidirectional vectors and occlusion voting. */
-    MOTION_HQ(ModeFamily.CLASSIC, experimental = true),
-
-    /** Dense pyramidal Lucas-Kanade optical flow on the GPU. */
+    /** Classical Optical Flow: dense pyramidal Lucas-Kanade. */
     OPTICAL_FLOW(ModeFamily.CLASSIC, experimental = true),
 
-    /** RIFE 4.25 Lite once per source pair (t = 0.5); other phases fade toward that frame. */
-    RIFE_FAST(ModeFamily.AI, experimental = true, model = AiModel.RIFE),
+    /** Phase-Based Interpolation: Riesz-pyramid phase shifting on luma (simplified). */
+    PHASE_BASED(ModeFamily.CLASSIC, experimental = true),
 
-    /** RIFE 4.25 Lite applied recursively to reach the requested phase (1/8 step grid). */
-    RIFE(ModeFamily.AI, experimental = true, model = AiModel.RIFE),
+    /**
+     * Deep Optical Flow / Splatting: bidirectional dense flow, forward softmax splatting with a
+     * brightness-constancy importance metric, hole filling. Uses classical flow, not a network.
+     */
+    SPLATTING(ModeFamily.CLASSIC, experimental = true),
 
-    /** FILM, which accepts an arbitrary time step, run once per output frame. */
+    /** Intermediate Flow Estimation (IFNet / RIFE): RIFE 4.25 Lite. High quality = recursive. */
+    RIFE(ModeFamily.AI, experimental = true, model = AiModel.RIFE, hasQualityOption = true),
+
+    /** Diffusion / Transformer-Based Synthesis slot: FILM, run at the exact time step. */
     FILM(ModeFamily.AI, experimental = true, model = AiModel.FILM),
     ;
 
     companion object {
-        val DEFAULT = MOTION
+        val DEFAULT = BLOCK_MATCHING
     }
 }

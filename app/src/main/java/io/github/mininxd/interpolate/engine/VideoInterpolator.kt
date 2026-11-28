@@ -36,9 +36,11 @@ object TargetFps {
 data class EncoderPlan(val mime: String, val width: Int, val height: Int)
 
 data class InterpolationOptions(
-    val mode: InterpolationMode = InterpolationMode.MOTION,
+    val mode: InterpolationMode = InterpolationMode.DEFAULT,
     val codec: OutputCodec = OutputCodec.AVC,
     val targetFps: Int = TargetFps.DEFAULT,
+    /** Block Matching: add the bidirectional 1/4 refinement. RIFE: recursive instead of one run per pair. */
+    val highQuality: Boolean = false,
 )
 
 /** What the pipeline is doing right now. */
@@ -176,9 +178,9 @@ class VideoInterpolator(
             // ---- GL ----
             val eglCore = EglCore(inputSurface)
             egl = eglCore
-            val gl = FrameRenderer(srcW, srcH, outW, outH, options.mode, ai?.width ?: 0, ai?.height ?: 0)
+            val gl = FrameRenderer(srcW, srcH, outW, outH, options.mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
             renderer = gl
-            val driver = ai?.let { AiDriver(options.mode, it, gl) }
+            val driver = ai?.let { AiDriver(options.mode, options.highQuality, it, gl) }
             fun ingest(matrix: FloatArray) {
                 gl.ingest(matrix)
                 driver?.push(gl.readAiInput())
@@ -368,13 +370,14 @@ class VideoInterpolator(
     /**
      * Feeds the network for AI modes and picks the layers to composite for each output phase.
      *
-     * - RIFE_FAST: one inference per source pair at t = 0.5; other phases cross-fade between the
-     *   nearer source frame and that result at network resolution.
-     * - RIFE: recursive bisection on a 1/8 grid (t snapped to the nearest k/8), reusing results.
+     * - RIFE (standard): one inference per source pair at t = 0.5; other phases cross-fade between
+     *   the nearer source frame and that result at network resolution.
+     * - RIFE (high quality): recursive bisection on a 1/8 grid (t snapped to the nearest k/8).
      * - FILM: one inference per output frame at the exact phase.
      */
     private class AiDriver(
         private val mode: InterpolationMode,
+        private val recursive: Boolean,
         private val ai: AiInterpolator,
         private val gl: FrameRenderer,
     ) {
@@ -395,13 +398,13 @@ class VideoInterpolator(
                 gl.renderOutput(0f)
                 return
             }
-            when (mode) {
-                InterpolationMode.RIFE_FAST -> {
+            when {
+                mode == InterpolationMode.RIFE && !recursive -> {
                     upload(GRID / 2)
                     if (t < 0.5f) gl.renderAi(t, AiLayer.PREV, AiLayer.AI, t * 2f)
                     else gl.renderAi(t, AiLayer.AI, AiLayer.NEXT, t * 2f - 1f)
                 }
-                InterpolationMode.FILM -> {
+                mode == InterpolationMode.FILM -> {
                     gl.uploadAi(ai.interpolate(prev!!, next!!, t))
                     uploaded = -1
                     gl.renderAi(t, AiLayer.AI, AiLayer.AI, 0f)

@@ -395,4 +395,185 @@ void main() {
     gl_FragColor = vec4(clamp(ai + (base - low) * trust, 0.0, 1.0), 1.0);
 }
 """
+
+    /** Luma box filter with a configurable tap spread (in source texels). */
+    const val LUMA_BOX = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uTex;
+uniform vec2 uSrcTexel;
+uniform float uSpread;
+float luma(vec2 uv) { return dot(texture2D(uTex, uv).rgb, vec3(0.2126, 0.7152, 0.0722)); }
+void main() {
+    vec2 o = uSrcTexel * uSpread;
+    float l = 0.25 * (luma(vUv + vec2(-o.x, -o.y)) + luma(vUv + vec2(o.x, -o.y))
+                    + luma(vUv + vec2(-o.x, o.y)) + luma(vUv + vec2(o.x, o.y)));
+    gl_FragColor = vec4(l, l, l, 1.0);
+}
+"""
+
+    /** Band values are stored as 0.5 + v * BAND_SCALE in 8 bits. */
+    private const val BAND_CODEC = """
+const float BAND_SCALE = 2.0;
+vec3 encBand(vec3 v) { return clamp(v * BAND_SCALE + 0.5, 0.0, 1.0); }
+vec3 decBand(vec3 c) { return (c - 0.5) / BAND_SCALE; }
+"""
+
+    /**
+     * Riesz pyramid level (Wadhwa et al. 2014): band B = G(L) - upsample(G(L+1)) and its Riesz
+     * transform approximated by central differences, R1 = (B(x-1) - B(x+1)) / 2, R2 likewise in y.
+     * Output: (B, R1, R2) encoded.
+     */
+    const val RIESZ = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uFine;
+uniform sampler2D uCoarse;
+uniform vec2 uTexel;
+$BAND_CODEC
+float band(vec2 uv) { return texture2D(uFine, uv).r - texture2D(uCoarse, uv).r; }
+void main() {
+    vec2 tx = uTexel;
+    float b = band(vUv);
+    float r1 = 0.5 * (band(vUv - vec2(tx.x, 0.0)) - band(vUv + vec2(tx.x, 0.0)));
+    float r2 = 0.5 * (band(vUv - vec2(0.0, tx.y)) - band(vUv + vec2(0.0, tx.y)));
+    gl_FragColor = vec4(encBand(vec3(b, r1, r2)), 1.0);
+}
+"""
+
+    /**
+     * Phase interpolation of one Riesz band, added onto the reconstruction of the coarser levels.
+     * Local phase vector v = phi * orientation (phi = atan(|R|, B)). The phase difference along the
+     * reference orientation is wrapped to (-pi, pi] and scaled by t; amplitude is cross-faded.
+     * The frame with the larger amplitude is the reference. Where the difference is ambiguous
+     * (close to pi) the band is cross-faded instead.
+     */
+    const val PHASE_BAND = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uRp;
+uniform sampler2D uRn;
+uniform sampler2D uBase;
+uniform sampler2D uBaseN;
+uniform float uBaseIsGauss;
+uniform float uT;
+$BAND_CODEC
+const float PI = 3.14159265;
+float wrapPi(float a) { return a - 2.0 * PI * floor((a + PI) / (2.0 * PI)); }
+void main() {
+    vec3 p = decBand(texture2D(uRp, vUv).rgb);
+    vec3 n = decBand(texture2D(uRn, vUv).rgb);
+    float rp = length(p.yz);
+    float rn = length(n.yz);
+    float ap = length(p);
+    float an = length(n);
+    float php = atan(rp, p.x);
+    float phn = atan(rn, n.x);
+    vec2 dp = rp > 1e-5 ? p.yz / rp : vec2(1.0, 0.0);
+    vec2 dn = rn > 1e-5 ? n.yz / rn : vec2(1.0, 0.0);
+    vec2 vp = php * dp;
+    vec2 vn = phn * dn;
+    float amp = mix(ap, an, uT);
+    float bt;
+    float d;
+    if (ap >= an) {
+        d = wrapPi(dot(vn - vp, dp));
+        bt = amp * cos(php + uT * d);
+    } else {
+        d = wrapPi(dot(vp - vn, dn));
+        bt = amp * cos(phn + (1.0 - uT) * d);
+    }
+    float linear = mix(p.x, n.x, uT);
+    bt = mix(bt, linear, smoothstep(0.75 * PI, 0.95 * PI, abs(d)));
+    float base = uBaseIsGauss > 0.5
+        ? mix(texture2D(uBase, vUv).r, texture2D(uBaseN, vUv).r, uT)
+        : texture2D(uBase, vUv).r;
+    float v = base + bt;
+    gl_FragColor = vec4(v, v, v, 1.0);
+}
+"""
+
+    /** Phase result is luma at 1/2 size: colour and the finest detail are cross-faded, luma is corrected. */
+    const val PHASE_COMPOSITE = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uPrev;
+uniform sampler2D uNext;
+uniform sampler2D uRec;
+uniform sampler2D uGp;
+uniform sampler2D uGn;
+uniform float uT;
+void main() {
+    vec3 blend = mix(texture2D(uPrev, vUv).rgb, texture2D(uNext, vUv).rgb, uT);
+    float lumaBlend = mix(texture2D(uGp, vUv).r, texture2D(uGn, vUv).r, uT);
+    float lumaPhase = texture2D(uRec, vUv).r;
+    gl_FragColor = vec4(clamp(blend + (lumaPhase - lumaBlend), 0.0, 1.0), 1.0);
+}
+"""
+
+    /**
+     * Splatting importance metric per flow texel of the source frame: brightness-constancy error
+     * |I_src(p) - I_dst(p + F(p))| on luma/4. Low error = visible, high error = likely occluded.
+     */
+    const val IMPORTANCE = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform sampler2D uDst;
+uniform sampler2D uFlow;
+uniform vec2 uFull;
+$FLOW_PACK
+void main() {
+    vec2 f = unpackRaw(texture2D(uFlow, vUv)) / uFull;
+    float e = abs(texture2D(uSrc, vUv).r - texture2D(uDst, vUv + f).r);
+    gl_FragColor = vec4(e, e, e, 1.0);
+}
+"""
+
+    /**
+     * Forward softmax splatting (Niklaus and Liu 2020, simplified), done as a gather: every output
+     * pixel looks at the 5x5 flow texels around its back-projected position, moves each one forward
+     * to time t and accumulates it with a bilinear footprint times exp(-alpha * importance error).
+     * Colours are fetched with the splatted flow. Both frames are splatted (prev with forward flow
+     * to t, next with backward flow to 1-t) and normalised; where nothing lands (holes) the output
+     * falls back to a cross-fade.
+     */
+    const val SPLAT = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uPrev;
+uniform sampler2D uNext;
+uniform sampler2D uFlowF;
+uniform sampler2D uFlowB;
+uniform sampler2D uZF;
+uniform sampler2D uZB;
+uniform vec2 uFlowSize;
+uniform vec2 uFull;
+uniform float uT;
+$FLOW_PACK
+const float ALPHA = 24.0;
+vec4 splat(sampler2D flowTex, sampler2D zTex, sampler2D color, float tt) {
+    vec2 ft = 1.0 / uFlowSize;
+    vec2 guess = unpackRaw(texture2D(flowTex, vUv)) / uFull;
+    vec2 cell = (floor((vUv - tt * guess) * uFlowSize) + 0.5) * ft;
+    vec4 acc = vec4(0.0);
+    for (int j = -2; j <= 2; j++) {
+        for (int i = -2; i <= 2; i++) {
+            vec2 p = cell + vec2(float(i), float(j)) * ft;
+            vec2 f = unpackRaw(texture2D(flowTex, p)) / uFull;
+            vec2 d = abs(p + tt * f - vUv) * uFlowSize;
+            float k = max(0.0, 1.0 - d.x) * max(0.0, 1.0 - d.y);
+            if (k > 0.0) {
+                float w = k * exp(-ALPHA * texture2D(zTex, p).r);
+                acc += vec4(texture2D(color, vUv - tt * f).rgb * w, w);
+            }
+        }
+    }
+    return acc;
+}
+void main() {
+    vec3 blend = mix(texture2D(uPrev, vUv).rgb, texture2D(uNext, vUv).rgb, uT);
+    vec4 a = splat(uFlowF, uZF, uPrev, uT);
+    vec4 b = splat(uFlowB, uZB, uNext, 1.0 - uT);
+    float wa = (1.0 - uT) * a.a;
+    float wb = uT * b.a;
+    float w = wa + wb;
+    vec3 c = w > 1e-4 ? ((1.0 - uT) * a.rgb + uT * b.rgb) / w : blend;
+    gl_FragColor = vec4(mix(blend, c, smoothstep(0.0, 0.05, w)), 1.0);
+}
+"""
 }

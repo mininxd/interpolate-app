@@ -210,8 +210,10 @@ fun HomeScreen(viewModel: MainViewModel) {
                         hevcAvailable = ui.hevcAvailable,
                         modelsReady = ui.modelsReady,
                         lastBackend = ui.lastBackend,
+                        highQuality = ui.highQuality,
                         enabled = !busy,
                         onMode = viewModel::setMode,
+                        onHighQuality = viewModel::setHighQuality,
                         onCodec = viewModel::setCodec,
                         onTargetFps = viewModel::setTargetFps,
                     )
@@ -422,8 +424,10 @@ private fun OptionsCard(
     hevcAvailable: Boolean,
     modelsReady: Set<AiModel>,
     lastBackend: Map<AiModel, String>,
+    highQuality: Boolean,
     enabled: Boolean,
     onMode: (InterpolationMode) -> Unit,
+    onHighQuality: (Boolean) -> Unit,
     onCodec: (OutputCodec) -> Unit,
     onTargetFps: (Int) -> Unit,
 ) {
@@ -457,7 +461,7 @@ private fun OptionsCard(
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
-            ModePicker(mode, modelsReady, lastBackend, enabled, onMode)
+            ModePicker(mode, modelsReady, lastBackend, highQuality, enabled, onMode, onHighQuality)
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.codec_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
@@ -483,21 +487,32 @@ private fun OptionsCard(
 private fun InterpolationMode.labelRes(): Int = when (this) {
     InterpolationMode.DUPLICATE -> R.string.mode_duplicate
     InterpolationMode.BLEND -> R.string.mode_blend
-    InterpolationMode.MOTION -> R.string.mode_motion
-    InterpolationMode.MOTION_HQ -> R.string.mode_motion_hq
+    InterpolationMode.BLOCK_MATCHING -> R.string.mode_block
     InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow
-    InterpolationMode.RIFE_FAST -> R.string.mode_rife_fast
+    InterpolationMode.PHASE_BASED -> R.string.mode_phase
+    InterpolationMode.SPLATTING -> R.string.mode_splat
     InterpolationMode.RIFE -> R.string.mode_rife
     InterpolationMode.FILM -> R.string.mode_film
+}
+
+private fun InterpolationMode.subRes(): Int = when (this) {
+    InterpolationMode.DUPLICATE -> R.string.mode_duplicate_sub
+    InterpolationMode.BLEND -> R.string.mode_blend_sub
+    InterpolationMode.BLOCK_MATCHING -> R.string.mode_block_sub
+    InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow_sub
+    InterpolationMode.PHASE_BASED -> R.string.mode_phase_sub
+    InterpolationMode.SPLATTING -> R.string.mode_splat_sub
+    InterpolationMode.RIFE -> R.string.mode_rife_sub
+    InterpolationMode.FILM -> R.string.mode_film_sub
 }
 
 private fun InterpolationMode.descRes(): Int = when (this) {
     InterpolationMode.DUPLICATE -> R.string.mode_duplicate_desc
     InterpolationMode.BLEND -> R.string.mode_blend_desc
-    InterpolationMode.MOTION -> R.string.mode_motion_desc
-    InterpolationMode.MOTION_HQ -> R.string.mode_motion_hq_desc
+    InterpolationMode.BLOCK_MATCHING -> R.string.mode_block_desc
     InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow_desc
-    InterpolationMode.RIFE_FAST -> R.string.mode_rife_fast_desc
+    InterpolationMode.PHASE_BASED -> R.string.mode_phase_desc
+    InterpolationMode.SPLATTING -> R.string.mode_splat_desc
     InterpolationMode.RIFE -> R.string.mode_rife_desc
     InterpolationMode.FILM -> R.string.mode_film_desc
 }
@@ -512,8 +527,10 @@ private fun ModePicker(
     mode: InterpolationMode,
     modelsReady: Set<AiModel>,
     lastBackend: Map<AiModel, String>,
+    highQuality: Boolean,
     enabled: Boolean,
     onMode: (InterpolationMode) -> Unit,
+    onHighQuality: (Boolean) -> Unit,
 ) {
     var family by rememberSaveable { mutableStateOf(mode.family) }
     ConnectedChoice(
@@ -540,7 +557,9 @@ private fun ModePicker(
                 enabled = enabled,
                 modelReady = m.model?.let { it in modelsReady } ?: true,
                 lastBackend = m.model?.let { lastBackend[it] },
+                highQuality = highQuality,
                 onClick = { onMode(m) },
+                onHighQuality = onHighQuality,
             )
         }
     }
@@ -554,7 +573,9 @@ private fun ModeRow(
     enabled: Boolean,
     modelReady: Boolean,
     lastBackend: String?,
+    highQuality: Boolean,
     onClick: () -> Unit,
+    onHighQuality: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val corner by animateDpAsState(
@@ -579,7 +600,10 @@ private fun ModeRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(stringResource(mode.labelRes()), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        stringResource(mode.labelRes()) + " (" + stringResource(mode.subRes()) + ")",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     if (mode == InterpolationMode.DEFAULT) Tag(stringResource(R.string.recommended), MaterialTheme.colorScheme.primaryContainer)
                     if (mode.experimental) Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
                 }
@@ -587,6 +611,19 @@ private fun ModeRow(
                     Column {
                         Spacer(Modifier.height(4.dp))
                         Text(stringResource(mode.descRes()), style = MaterialTheme.typography.bodySmall)
+                        if (mode.hasQualityOption) {
+                            Spacer(Modifier.height(8.dp))
+                            ConnectedChoice(
+                                options = if (mode.family == ModeFamily.AI) {
+                                    listOf(false to stringResource(R.string.mode_rife_fast), true to stringResource(R.string.mode_rife_hq))
+                                } else {
+                                    listOf(false to stringResource(R.string.mode_block_fast), true to stringResource(R.string.mode_block_hq))
+                                },
+                                selected = highQuality,
+                                enabled = enabled,
+                                onSelect = onHighQuality,
+                            )
+                        }
                         val model = mode.model
                         if (model != null) {
                             Spacer(Modifier.height(6.dp))

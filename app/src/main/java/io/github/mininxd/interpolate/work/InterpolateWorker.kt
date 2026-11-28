@@ -44,6 +44,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
             mode = runCatching { InterpolationMode.valueOf(inputData.getString(KEY_MODE)!!) }.getOrDefault(InterpolationMode.DEFAULT),
             codec = runCatching { OutputCodec.valueOf(inputData.getString(KEY_CODEC)!!) }.getOrDefault(OutputCodec.AVC),
             targetFps = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT),
+            highQuality = inputData.getBoolean(KEY_HIGH_QUALITY, false),
         )
         targetFps = options.targetFps
 
@@ -140,6 +141,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_MODE = "mode"
         const val KEY_CODEC = "codec"
         const val KEY_TARGET_FPS = "target_fps"
+        const val KEY_HIGH_QUALITY = "high_quality"
         const val KEY_PROGRESS = "progress"
         const val KEY_RENDER_FPS = "render_fps"
         const val KEY_ETA = "eta"
@@ -164,6 +166,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                         KEY_MODE to options.mode.name,
                         KEY_CODEC to options.codec.name,
                         KEY_TARGET_FPS to options.targetFps,
+                        KEY_HIGH_QUALITY to options.highQuality,
                     ),
                 )
                 .build()

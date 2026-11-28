@@ -42,7 +42,7 @@ jobs:
           mkdir -p dist
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           cp app/build/outputs/apk/release/*-release.apk "dist/Interpolate-v${VERSION}.apk"
-          sha256sum dist/*.apk | tee dist/SHA256SUMS.txt
+          (cd dist && sha256sum *.apk) | tee dist/SHA256SUMS.txt
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
