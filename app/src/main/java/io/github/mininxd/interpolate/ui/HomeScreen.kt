@@ -281,7 +281,7 @@ private fun PickCard(error: String?, onGallery: () -> Unit, onFiles: () -> Unit)
             Box(
                 modifier = Modifier
                     .size(120.dp)
-                    .clip(MaterialShapes.Cookie9Sided.toShape())
+                    .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
@@ -351,7 +351,7 @@ private fun VideoCard(
                 .fillMaxWidth()
                 .padding(8.dp)
                 .aspectRatio(16f / 9f)
-                .clip(MaterialTheme.shapes.large)
+                .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center,
         ) {
@@ -367,7 +367,7 @@ private fun VideoCard(
             }
             Surface(
                 modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
-                shape = MaterialShapes.Pill.toShape(),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
             ) {
@@ -619,8 +619,12 @@ private fun ModeRow(
 
 @Composable
 private fun Tag(text: String, color: androidx.compose.ui.graphics.Color, icon: ImageVector? = null) {
-    Surface(shape = MaterialShapes.Pill.toShape(), color = color) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(shape = RoundedCornerShape(8.dp), color = color) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             if (icon != null) {
                 Icon(icon, null, Modifier.size(12.dp))
                 Spacer(Modifier.width(4.dp))
@@ -634,7 +638,7 @@ private fun Tag(text: String, color: androidx.compose.ui.graphics.Color, icon: I
 @Composable
 private fun BackendPill(text: String) {
     Surface(
-        shape = MaterialShapes.Pill.toShape(),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.7f),
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
