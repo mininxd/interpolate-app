@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Only used to download the optional AI models (RIFE, FILM) the first time they are picked. -->
+    <!-- Downloads the optional AI models (interpolation and upscaling) on first use and checks GitHub Releases for updates. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- In-app updates: install a verified APK from this app's GitHub releases. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

@@ -2,7 +2,7 @@
 
 # 🎞️ Interpolate
 
-**Turn any video into buttery-smooth 60, 90 or 120 fps — entirely on your phone, with GPU shaders or AI on the NPU.**
+**Turn any video into buttery-smooth 60, 90 or 120 fps — and optionally upscale it 2× or 4× — entirely on your phone, with GPU shaders or AI on the NPU.**
 
 [![Build](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml/badge.svg)](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml)
 [![Version](https://img.shields.io/badge/version-1.1-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
@@ -20,6 +20,7 @@
 - **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
 - **Optional Real-ESRGAN upscaling (Experimental)** — Off / 2× / 4× after interpolation, or upscale-only at the original frame rate. Three models to pick from, downloaded on first use. See [Upscaling](#-upscaling-experimental).
 - **In-app updates** — *Check for updates* in the ⋮ menu reads the latest GitHub release, shows its notes, downloads the APK inside the app, verifies it against the release's `SHA256SUMS.txt` and hands it to the Android installer. Optional daily check on launch.
+- **Tweak and re-run** — after a job finishes, changing any setting (frame rate, mode, quality, codec or upscale) clears the result card and brings back the *Interpolate to N fps* / *Upscale N×* button for the same video. The saved file stays in `Movies/Interpolate`.
 - **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
 - **H.264 or HEVC** output (HEVC is offered only when your device has an encoder for it).
 - **Original audio kept** — the audio track is copied bit-for-bit (passthrough), interleaved with the new video.
@@ -92,24 +93,46 @@ Real captures from Interpolate running on an Android 15 emulator (light theme, n
 |:---:|:---:|
 | <img src="docs/screenshots/ai-progress.png" width="200" alt="AI mode running, showing the accelerator"> | <img src="docs/screenshots/ai-done.png" width="200" alt="Result card with the mode and accelerator used"> |
 
-## 🧠 How the interpolation works
+## 🧠 How it works
+
+### App architecture
+
+```mermaid
+flowchart TB
+    UI[Compose UI<br/>HomeScreen] <--> VM[MainViewModel<br/>UiState · prefs]
+    VM -->|enqueue| W[InterpolateWorker<br/>WorkManager foreground job]
+    W --> VI[VideoInterpolator<br/>decode → GL → encode → mux]
+    VI --> FR[FrameRenderer + Shaders<br/>shader modes]
+    VI --> AI[AiInterpolator<br/>RIFE / FILM on LiteRT]
+    VI --> UP[Upscaler + AiUpscaler<br/>Real-ESRGAN tiles on LiteRT]
+    AI --> MS[ModelStore<br/>download + SHA-256]
+    UP --> MS
+    VI --> OS[OutputStore<br/>MediaStore Movies/Interpolate]
+    W -->|progress / result| VM
+    VM --> UPD[Updater<br/>GitHub Releases → verified APK → PackageInstaller]
+    UPD --> IR[InstallReceiver]
+```
+
+### Video pipeline
 
 ```mermaid
 flowchart LR
-    A[Video file<br/>Photo Picker / SAF] --> B[MediaExtractor]
+    A[Video file<br/>Photo Picker / SAF / share] --> B[MediaExtractor]
     B -->|video samples| C[MediaCodec decoder<br/>hardware]
     B -->|audio samples| M
     C -->|Surface| D[SurfaceTexture<br/>OES texture]
-    D --> E[Copy to RGBA frame ring<br/>prev / next]
-    E --> F[Luma ÷8 downsample]
-    F --> G[Block-matching<br/>motion search ±5 texels]
-    G --> H[3×3 vector smoothing]
-    E --> I[Composite shader<br/>warp prev & next to time t,<br/>blend, occlusion fallback]
-    H --> I
-    I -->|EGL window surface<br/>eglPresentationTimeANDROID| J[MediaCodec encoder<br/>H.264 / HEVC, 60 / 90 / 120 fps]
+    D --> E[RGBA frame ring<br/>prev / next + PTS]
+    E --> F[Motion / flow / phase passes<br/>or AI network on LiteRT]
+    F --> I[Composite shader<br/>frame at time t]
+    E -->|Original fps:<br/>frames pass through| U
+    I -->|Upscale Off| J
+    I -->|Upscale 2× / 4×| U[Upscaler<br/>128 px tiles → Real-ESRGAN<br/>NPU / GPU / CPU]
+    U --> J[MediaCodec encoder<br/>H.264 / HEVC<br/>eglPresentationTimeANDROID]
     J --> M[MediaMuxer MP4]
     M --> N[MediaStore<br/>Movies/Interpolate]
 ```
+
+The steps below describe the default Block Matching mode; the other modes replace step 4 and 5.
 
 1. **Decode to the GPU.** The hardware decoder renders straight into a `SurfaceTexture`, so frames never touch the CPU.
 2. **Keep two frames.** Each decoded frame is copied into a two-slot RGBA ring (`prev`, `next`) together with its presentation timestamp (PTS).
@@ -122,6 +145,8 @@ The shader modes use only OpenGL ES 2.0 and stock Android media APIs, so they ar
 
 **Block Matching → High quality** adds a 1/4-resolution refinement around the coarse vectors (candidates from the pixel and its four neighbours, then a ±2 search), runs the whole search a second time with the frames swapped to get backward vectors, and blends the two warps per pixel by how well each one matches. **Classical Optical Flow** builds a 4-level luma pyramid and runs Lucas-Kanade with a 5×5 window coarse-to-fine. **Splatting** runs that flow in both directions, computes a per-pixel brightness-constancy error for each direction, and gathers the forward-splatted contributions of a 5×5 neighbourhood weighted by bilinear footprint × `exp(−24·z)`. **Phase-Based** builds Gaussian and Riesz pyramids (4 band levels at half resolution) at ingest, shifts each band's phase toward the output time where the phase difference is unambiguous, collapses the pyramid and adds the luma correction onto the cross-faded colour.
 
+When **Upscale** is on, the composited frame is drawn into an offscreen buffer instead of the encoder surface, then tiled through Real-ESRGAN and drawn into the encoder surface at 2× or 4× (see [Upscaling](#-upscaling-experimental)). With **Original** as the frame rate, interpolation is skipped and every decoded frame keeps its own timestamp.
+
 **AI modes** add one step: each decoded frame is also box-filtered to the network size and read back once (`glReadPixels`). LiteRT runs on its own thread so its GPU or NPU work never disturbs the encoder's EGL context. The network output is uploaded as a texture and composited at full resolution with the Block Matching detail layer.
 
 ## 📥 Download
@@ -129,7 +154,19 @@ The shader modes use only OpenGL ES 2.0 and stock Android media APIs, so they ar
 - **Releases:** grab the APK from the [Releases page](https://github.com/mininxd/interpolate-app/releases) (published automatically for every `v*` tag).
 - **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.1-release`** artifact (a zip containing the APK and its SHA-256).
 
-Install the APK on your device (allow installs from your browser/file manager when asked).
+Install the APK on your device (allow installs from your browser/file manager when asked). After that, the app can update itself from **⋮ → Check for updates**.
+
+### Permissions
+
+| Permission | Why |
+|---|---|
+| `INTERNET` | Downloading the optional AI models (interpolation and upscaling) on first use, and checking GitHub Releases for updates. Nothing else is sent anywhere. |
+| `REQUEST_INSTALL_PACKAGES` | Installing a downloaded, checksum-verified update. Android still asks you to allow *Install unknown apps* and to confirm each install. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_MEDIA_PROCESSING` | Keeping the processing job alive in the background. |
+| `POST_NOTIFICATIONS` | The progress notification with its cancel action. |
+| `WAKE_LOCK` | Used by WorkManager so a long job is not stopped while the screen is off. |
+
+Videos are opened through the Photo Picker / Storage Access Framework, so no storage or media permission is requested.
 
 ### Requirements
 
@@ -196,10 +233,20 @@ app/src/main/java/io/github/mininxd/interpolate/
 │   ├── EglCore.kt / GlUtil.kt # EGL + GL helpers
 │   ├── VideoProbe.kt          # metadata & thumbnail
 │   └── OutputStore.kt         # MediaStore publishing (Movies/Interpolate)
-├── update/                    # GitHub Releases check, verified download, PackageInstaller
+├── update/
+│   ├── Updater.kt             # GitHub Releases check, version compare, download + SHA256SUMS.txt check, PackageInstaller session
+│   └── InstallReceiver.kt     # install status (user confirmation, success, failure)
 ├── work/InterpolateWorker.kt  # foreground WorkManager job + notification
 └── ui/                        # Compose screens, ViewModel, Material 3 Expressive theme
 ```
+
+## 🐞 Issues and requests
+
+[Open an issue](https://github.com/mininxd/interpolate-app/issues/new/choose) with one of the forms (blank issues are disabled):
+
+- **Bug report** — device model, Android version, app version, interpolation mode, target frame rate, steps to reproduce, expected and actual behavior, logs or screenshots.
+- **Feature request** — what you would like, a proposed solution, alternatives you considered.
+- **AI model request** — model name, repository or paper, license, weights, and why this model.
 
 ## ⚠️ Known limitations
 
