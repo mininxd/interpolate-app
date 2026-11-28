@@ -62,7 +62,7 @@
     <string name="notif_title_upscale">Upscaling video</string>
     <string name="more_options">More options</string>
     <string name="check_updates">Check for updates</string>
-    <string name="check_updates_auto">Check automatically (daily)</string>
+    <string name="check_updates_auto">Check for updates automatically</string>
     <string name="about_version">Interpolate %1$s</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_latest">You\'re up to date</string>

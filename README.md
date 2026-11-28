@@ -19,7 +19,7 @@
 - **Eight interpolation modes to experiment with** — six GPU shader modes and two AI modes (see [the table below](#-interpolation-modes)). Anything approximate is labelled **Experimental** in the app.
 - **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
 - **Optional Real-ESRGAN upscaling (Experimental)** — Off / 2× / 4× after interpolation, or upscale-only at the original frame rate. Three models to pick from, downloaded on first use. See [Upscaling](#-upscaling-experimental).
-- **In-app updates** — *Check for updates* in the ⋮ menu reads the latest GitHub release, shows its notes, downloads the APK inside the app, verifies it against the release's `SHA256SUMS.txt` and hands it to the Android installer. Optional daily check on launch.
+- **In-app updates** — *Check for updates* in the ⋮ menu reads the latest GitHub release, shows its notes, downloads the APK inside the app, verifies it against the release's `SHA256SUMS.txt` and hands it to the Android installer. Optional automatic check on launch.
 - **Tweak and re-run** — after a job finishes, changing any setting (frame rate, mode, quality, codec or upscale) clears the result card and brings back the *Interpolate to N fps* / *Upscale N×* button for the same video. The saved file stays in `Movies/Interpolate`.
 - **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
 - **H.264 or HEVC** output (HEVC is offered only when your device has an encoder for it).
@@ -79,7 +79,7 @@ Every model is downloaded once, on first use, and checked against a pinned SHA-2
 
 ## 🔄 Updates
 
-**⋮ → Check for updates** queries `https://api.github.com/repos/mininxd/interpolate-app/releases/latest` and compares the release tag with the installed version. When a newer release exists, the app shows its notes and, on request, downloads the APK into its cache with a progress bar, verifies it against the release's `SHA256SUMS.txt` (a release without it, or a mismatching file, is rejected) and starts an Android `PackageInstaller` session. Android asks you to confirm; the first time it also asks you to allow *Install unknown apps* for Interpolate. No browser is involved. **⋮ → Check automatically (daily)** (on by default) does a quiet check at most once a day on launch and only speaks up when there is an update.
+**⋮ → Check for updates** queries `https://api.github.com/repos/mininxd/interpolate-app/releases/latest` and compares the release tag with the installed version. When a newer release exists, the app shows its notes and, on request, downloads the APK into its cache with a progress bar, verifies it against the release's `SHA256SUMS.txt` (a release without it, or a mismatching file, is rejected) and starts an Android `PackageInstaller` session. Android asks you to confirm; the first time it also asks you to allow *Install unknown apps* for Interpolate. No browser is involved. **⋮ → Check for updates automatically** (on by default) does a quiet check at most once a day on launch and only speaks up when there is an update.
 
 ## 📸 Screenshots
 
