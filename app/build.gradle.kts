@@ -93,6 +93,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.work.runtime.ktx)
 
+    // Bundled ML Kit face detection for the experimental GFPGAN face enhancement (offline).
+    implementation(libs.mlkit.face.detection)
+
     implementation(libs.litert)
     implementation(libs.litert.gpu)
     implementation(libs.litert.npu.qualcomm)

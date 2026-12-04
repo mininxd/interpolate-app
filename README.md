@@ -84,7 +84,7 @@ Every model is downloaded once, on first use, and checked against a pinned SHA-2
 
 An optional **Face Enhance** toggle sits below the Upscale section. When it is on, every output frame (after interpolation, before upscaling) is read back and its largest detected face is restored with [GFPGAN v1.4](https://github.com/TencentARC/GFPGAN) and blended back in:
 
-1. Faces are found with the platform `android.media.FaceDetector` (no extra dependency); only the **largest** face is used.
+1. Faces are found with the bundled ML Kit face detector (fully offline; the platform `android.media.FaceDetector` cannot be used — its `midPoint()` API is gone from the SDK 37 stubs); only the **largest** face is used, framed from its eye landmarks.
 2. A square crop is built from the face's eye midpoint and eye distance (side ≈ 3.2 × eye distance, eyes above the crop centre — a simplified eye-based alignment, **not** the landmark similarity warp GFPGAN is usually run with), resized to 512×512 and normalised to [-1, 1] NCHW.
 3. GFPGAN runs through LiteRT with the usual **NPU → GPU → GPU + CPU → CPU** fallback; the result is resized back and pasted in with a feathered elliptical mask.
 
@@ -230,6 +230,7 @@ git tag v1.2 && git push origin v1.2
 | Media | MediaExtractor, MediaCodec, MediaMuxer, MediaStore | platform |
 | Rendering | EGL14 + OpenGL ES 2.0 (GLSL ES 1.00) | platform |
 | On-device AI | LiteRT (`litert`, `litert-gpu`, NPU runtimes for Qualcomm, MediaTek, Google Tensor) | 2.4.1 |
+| Face detection | ML Kit Face Detection (bundled model, offline) | 16.1.7 |
 
 ## 📁 Project layout
 
@@ -243,7 +244,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 │   ├── FrameRenderer.kt       # GL passes per mode: motion search, HQ refine, optical flow, phase pyramid, softmax splatting, adaptive/OBMC/median composites, AI composite
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
 │   ├── Upscaler.kt            # tile-based super-resolution pass into the encoder surface (per-model tile/scale, two-pass when the requested factor exceeds the model's native scale)
-│   ├── FaceEnhancer.kt        # GFPGAN pass: FaceDetector largest face, eye-based crop, restore, feathered paste-back
+│   ├── FaceEnhancer.kt        # GFPGAN pass: ML Kit largest face, eye-landmark crop, restore, feathered paste-back
 │   ├── ai/AiModel.kt          # interpolation model URLs, SHA-256, input sizes, licenses
 │   ├── ai/UpscaleModel.kt     # super-resolution models (per-model tile/scale) and the Off / 2× / 4× factor
 │   ├── ai/FaceModel.kt        # face restoration model (GFPGAN) URL, SHA-256, license
@@ -275,7 +276,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 - The AI modes are slow on phones without a supported NPU, and they see a downscaled frame (see above). NPU support depends on the chip vendor's drivers; when the NPU cannot compile the model the app falls back to the GPU or CPU on its own.
 - The APK is larger than a shader-only app (about 17 MB) because it ships LiteRT and the NPU runtimes; the AI models themselves are downloaded only when used.
 - Upscaling is very slow without a supported NPU (seconds to minutes per frame) and heats the phone; running it together with an AI interpolation mode needs memory for both models (the app checks before starting). The emulator has no usable GPU for these models, so they run on its CPU there.
-- Face enhancement is even slower (one 431 MB GFPGAN restoration per output frame), detects only frontal faces via the platform FaceDetector, enhances only the largest face, and uses a simplified eye-based crop instead of a landmark similarity warp, so quality varies and profile or partly hidden faces are skipped.
+- Face enhancement is even slower (one 431 MB GFPGAN restoration per output frame), detects faces with ML Kit, enhances only the largest face, and uses a simplified eye-landmark crop instead of a full landmark similarity warp, so quality varies and profile or partly hidden faces are skipped.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
 - If the device encoder cannot handle the source resolution at the chosen frame rate, the output is downscaled to the largest size it supports, and the app tells you before and after the job.

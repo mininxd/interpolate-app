@@ -1,11 +1,12 @@
 package io.github.mininxd.interpolate.engine
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.PointF
-import android.graphics.Rect
-import android.media.FaceDetector
 import android.opengl.GLES20
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import io.github.mininxd.interpolate.engine.ai.AiFaceEnhancer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -21,12 +22,14 @@ import kotlin.math.sqrt
  * also on, so enhancement runs before the upscale tiles).
  *
  * Per frame, the enhancement is deliberately simple (and labelled Experimental in the UI):
- * the platform [FaceDetector] finds faces, only the largest one is taken, an axis-aligned
+ * ML Kit face detection finds faces, only the largest one is taken, an axis-aligned
  * square crop is built from its eye midpoint and eye distance (side ≈ 3.2 × eye distance, eyes
  * shifted above the crop centre, roughly the GFPGAN/FFHQ framing — no landmark-based rotation
  * or similarity warp), the crop is resized to the network size, run through GFPGAN, resized
  * back and pasted in with a feathered elliptical mask so the seam blends into the frame.
- * Frames without a confident frontal face pass through unchanged.
+ * Frames without a confident frontal face pass through unchanged. (The platform
+ * android.media.FaceDetector cannot be used: its midPoint() API is gone from the SDK 37
+ * stubs this app compiles against, which the v1.2 CI build caught.)
  */
 internal class FaceEnhancer(
     private val srcWidth: Int,
@@ -34,6 +37,18 @@ internal class FaceEnhancer(
     private val net: AiFaceEnhancer,
 ) {
     val base = RenderTarget(srcWidth, srcHeight)
+
+    /** Bundled ML Kit detector (works fully offline), created on first use. */
+    private val detectorLazy = lazy {
+        FaceDetection.getClient(
+            FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                .setMinFaceSize(0.08f)
+                .build(),
+        )
+    }
+    private val detector by detectorLazy
 
     private val frame: ByteBuffer = ByteBuffer.allocateDirect(srcWidth * srcHeight * 4).order(ByteOrder.nativeOrder())
     private val frameBytes: ByteBuffer = ByteBuffer.allocateDirect(srcWidth * srcHeight * 4).order(ByteOrder.nativeOrder())
@@ -149,41 +164,49 @@ internal class FaceEnhancer(
         if (isCancelled()) throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
         val w = bitmap.width
         val h = bitmap.height
-        // FaceDetector needs an RGB_565 bitmap with an even width.
-        val detW = if (w % 2 == 0) w else w - 1
-        if (detW < MIN_FACE_FRAME) return bitmap
-        val det = Bitmap.createBitmap(detW, h, Bitmap.Config.RGB_565)
-        Canvas(det).drawBitmap(bitmap, null, Rect(0, 0, detW, h), null)
-        val detector = FaceDetector(detW, h, MAX_FACES)
-        // FaceDetector fills a Java Face[]; Kotlin needs the unchecked cast from Array<Face?>.
-        @Suppress("UNCHECKED_CAST")
-        val faces = arrayOfNulls<FaceDetector.Face>(MAX_FACES) as Array<FaceDetector.Face>
-        val count = runCatching { detector.findFaces(det, faces) }.getOrDefault(0)
-        det.recycle()
-        if (count <= 0) return bitmap
+        if (minOf(w, h) < MIN_FACE_FRAME) return bitmap
+        val faces = runCatching {
+            Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)))
+        }.getOrNull()
+        if (faces.isNullOrEmpty()) return bitmap
 
-        var best: FaceDetector.Face? = null
-        var bestEyes = 0f
-        for (i in 0 until count) {
-            val f = faces[i] ?: continue
-            val e = f.eyesDistance()
-            if (e > bestEyes) {
-                bestEyes = e
-                best = f
+        // Largest face wins; eye landmarks give the midpoint and eye distance when present,
+        // otherwise fall back to the bounding box (centre, and width as a size proxy).
+        var cx = 0f
+        var cy = 0f
+        var eyes = 0f
+        var bestScore = 0f
+        for (f in faces) {
+            val box = f.boundingBox
+            val leftEye = f.getLandmark(FaceLandmark.LEFT_EYE)?.position
+            val rightEye = f.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+            val score: Float
+            val mx: Float
+            val my: Float
+            val ed: Float
+            if (leftEye != null && rightEye != null) {
+                val dx = leftEye.x - rightEye.x
+                val dy = leftEye.y - rightEye.y
+                ed = sqrt(dx * dx + dy * dy)
+                mx = (leftEye.x + rightEye.x) / 2f
+                my = (leftEye.y + rightEye.y) / 2f + CROP_EYE_DROP * ed
+                score = ed
+            } else {
+                ed = box.width() * EYE_DISTANCE_PER_BOX_WIDTH
+                mx = box.exactCenterX()
+                my = box.exactCenterY()
+                score = box.width().toFloat()
+            }
+            if (score > bestScore) {
+                bestScore = score
+                cx = mx
+                cy = my
+                eyes = ed
             }
         }
-        val face = best ?: return bitmap
-        val scaleX = w.toFloat() / detW
-        val mid = PointF()
-        face.midPoint(mid)
-        val eyes = bestEyes * scaleX
         if (eyes < 4f) return bitmap
         val side = (CROP_PER_EYE_DISTANCE * eyes).roundToInt().coerceIn(16, minOf(w, h))
         if (side < MIN_FACE_FRAME) return bitmap
-        // Crop centre: eye midpoint shifted down so the eyes sit above the centre of the square,
-        // approximating the FFHQ framing GFPGAN was trained on.
-        val cx = mid.x * scaleX
-        val cy = mid.y + CROP_EYE_DROP * eyes
         val left = (cx - side / 2f).roundToInt().coerceIn(0, w - side)
         val top = (cy - side / 2f).roundToInt().coerceIn(0, h - side)
 
@@ -257,13 +280,15 @@ internal class FaceEnhancer(
 
     fun release() {
         base.release()
+        if (detectorLazy.isInitialized()) runCatching { detector.close() }
         GLES20.glDeleteTextures(1, intArrayOf(texture), 0)
         GLES20.glDeleteProgram(program)
     }
 
     private companion object {
-        const val MAX_FACES = 4
         const val MIN_FACE_FRAME = 64
+        /** Eye distance as a fraction of the bounding-box width when landmarks are missing. */
+        const val EYE_DISTANCE_PER_BOX_WIDTH = 0.42f
         /** Crop side as a multiple of the eye distance (FFHQ-style framing). */
         const val CROP_PER_EYE_DISTANCE = 3.2f
         /** How far below the eye midpoint the crop centre sits, in eye distances. */

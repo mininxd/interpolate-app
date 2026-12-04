@@ -9,6 +9,7 @@ lifecycle = "2.11.1"
 work = "2.12.0"
 splash = "1.2.0"
 litert = "2.4.1"
+mlkitFaceDetection = "16.1.7"
 
 [libraries]
 litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
@@ -16,6 +17,7 @@ litert-gpu = { group = "com.google.ai.edge.litert", name = "litert-gpu", version
 litert-npu-qualcomm = { group = "com.google.ai.edge.litert", name = "litert-npu-runtime-qualcomm", version.ref = "litert" }
 litert-npu-mediatek = { group = "com.google.ai.edge.litert", name = "litert-npu-runtime-mediatek", version.ref = "litert" }
 litert-npu-google-tensor = { group = "com.google.ai.edge.litert", name = "litert-npu-runtime-google-tensor", version.ref = "litert" }
+mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "splash" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
