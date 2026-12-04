@@ -44,7 +44,13 @@ internal class FrameRenderer(
     )
 
     private val isAi = mode.family == ModeFamily.AI
-    private val usesCoarseMotion = mode == InterpolationMode.BLOCK_MATCHING || isAi
+    private val usesCoarseMotion = mode == InterpolationMode.BLOCK_MATCHING ||
+        mode == InterpolationMode.MOTION_ADAPTIVE ||
+        mode == InterpolationMode.BLOCK_MATCHING_OBMC ||
+        mode == InterpolationMode.MC_MEDIAN || isAi
+    private val usesAdaptive = mode == InterpolationMode.MOTION_ADAPTIVE
+    private val usesObmc = mode == InterpolationMode.BLOCK_MATCHING_OBMC
+    private val usesMedian = mode == InterpolationMode.MC_MEDIAN
     private val usesHq = mode == InterpolationMode.BLOCK_MATCHING && highQuality
     private val usesSplat = mode == InterpolationMode.SPLATTING
     private val usesFlow = mode == InterpolationMode.OPTICAL_FLOW || usesSplat
@@ -55,6 +61,9 @@ internal class FrameRenderer(
 
     private val copyProgram = prog(Shaders.COPY_OES)
     private val compositeProgram = prog(Shaders.COMPOSITE)
+    private val adaptiveProgram = if (usesAdaptive) prog(Shaders.COMPOSITE_ADAPTIVE) else 0
+    private val obmcProgram = if (usesObmc) prog(Shaders.COMPOSITE_OBMC) else 0
+    private val medianProgram = if (usesMedian) prog(Shaders.COMPOSITE_MEDIAN) else 0
     private val lumaProgram = if (usesCoarseMotion) prog(Shaders.LUMA_DOWN) else 0
     private val searchProgram = if (usesCoarseMotion) prog(Shaders.MOTION_SEARCH) else 0
     private val smoothProgram = if (usesCoarseMotion || usesHq) prog(Shaders.MOTION_SMOOTH) else 0
@@ -380,6 +389,47 @@ internal class FrameRenderer(
                 GLES20.glUniform2f(loc(splatProgram, "uFull"), srcWidth.toFloat(), srcHeight.toFloat())
                 GLES20.glUniform1f(loc(splatProgram, "uT"), phase)
                 draw(splatProgram)
+            }
+            synthesize && usesAdaptive -> {
+                GLES20.glUseProgram(adaptiveProgram)
+                bindTexture(adaptiveProgram, "uPrev", 0, frames[prev].texture)
+                bindTexture(adaptiveProgram, "uNext", 1, frames[next].texture)
+                bindTexture(adaptiveProgram, "uMv", 2, mvSmooth!!.texture)
+                GLES20.glUniform2f(
+                    loc(adaptiveProgram, "uRange"),
+                    Shaders.SEARCH_RADIUS.toFloat() / lowWidth,
+                    Shaders.SEARCH_RADIUS.toFloat() / lowHeight,
+                )
+                GLES20.glUniform2f(loc(adaptiveProgram, "uTexel"), 1f / srcWidth, 1f / srcHeight)
+                GLES20.glUniform1f(loc(adaptiveProgram, "uT"), phase)
+                draw(adaptiveProgram)
+            }
+            synthesize && usesObmc -> {
+                GLES20.glUseProgram(obmcProgram)
+                bindTexture(obmcProgram, "uPrev", 0, frames[prev].texture)
+                bindTexture(obmcProgram, "uNext", 1, frames[next].texture)
+                bindTexture(obmcProgram, "uMv", 2, mvSmooth!!.texture)
+                GLES20.glUniform2f(
+                    loc(obmcProgram, "uRange"),
+                    Shaders.SEARCH_RADIUS.toFloat() / lowWidth,
+                    Shaders.SEARCH_RADIUS.toFloat() / lowHeight,
+                )
+                GLES20.glUniform2f(loc(obmcProgram, "uLowSize"), lowWidth.toFloat(), lowHeight.toFloat())
+                GLES20.glUniform1f(loc(obmcProgram, "uT"), phase)
+                draw(obmcProgram)
+            }
+            synthesize && usesMedian -> {
+                GLES20.glUseProgram(medianProgram)
+                bindTexture(medianProgram, "uPrev", 0, frames[prev].texture)
+                bindTexture(medianProgram, "uNext", 1, frames[next].texture)
+                bindTexture(medianProgram, "uMv", 2, mvSmooth!!.texture)
+                GLES20.glUniform2f(
+                    loc(medianProgram, "uRange"),
+                    Shaders.SEARCH_RADIUS.toFloat() / lowWidth,
+                    Shaders.SEARCH_RADIUS.toFloat() / lowHeight,
+                )
+                GLES20.glUniform1f(loc(medianProgram, "uT"), phase)
+                draw(medianProgram)
             }
             synthesize && usesHq -> {
                 GLES20.glUseProgram(hqProgram)

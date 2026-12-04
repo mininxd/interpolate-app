@@ -6,7 +6,7 @@ import io.github.mininxd.interpolate.engine.ai.AiModel
 enum class ModeFamily { CLASSIC, AI }
 
 /**
- * The eight interpolation modes.
+ * The eleven interpolation modes.
  *
  * [experimental] marks modes that are simplified or approximate versions of the technique they
  * are named after (see each mode's description string for exactly what is implemented).
@@ -29,6 +29,26 @@ enum class InterpolationMode(
      * High quality adds a candidate-based 1/4 refinement in both directions.
      */
     BLOCK_MATCHING(ModeFamily.CLASSIC, experimental = false, hasQualityOption = true),
+
+    /**
+     * Motion-Adaptive Interpolation (simplified): per pixel, the local frame difference and the
+     * block-matching vector magnitude choose between a cross-fade (static), the motion-compensated
+     * blend (moving, warp agrees) and the nearer warped frame (moving, warp disagrees).
+     */
+    MOTION_ADAPTIVE(ModeFamily.CLASSIC, experimental = true),
+
+    /**
+     * Block Matching with OBMC (simplified): the Block Matching motion field, composited by
+     * warping with the four neighbouring block-centre vectors and blending them with
+     * raised-cosine window weights, which reduces blocking artefacts.
+     */
+    BLOCK_MATCHING_OBMC(ModeFamily.CLASSIC, experimental = true),
+
+    /**
+     * Motion-Compensated Median (simplified): per-channel median of the forward warp, the
+     * backward warp and the plain cross-fade, which discards one-sided warp outliers.
+     */
+    MC_MEDIAN(ModeFamily.CLASSIC, experimental = true),
 
     /** Classical Optical Flow: dense pyramidal Lucas-Kanade. */
     OPTICAL_FLOW(ModeFamily.CLASSIC, experimental = true),

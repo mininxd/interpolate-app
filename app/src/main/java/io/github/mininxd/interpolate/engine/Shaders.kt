@@ -145,6 +145,123 @@ void main() {
 }
 """
 
+    /**
+     * Motion-Adaptive Interpolation (simplified): per pixel, the local luma difference between
+     * the two source frames and the magnitude of the block-matching vector decide the recipe.
+     * Static areas take the plain cross-fade (exact where nothing moves), moving areas whose
+     * warp agrees take the motion-compensated blend, and moving areas whose warp disagrees
+     * (occlusions, scene cuts) take the warped sample of the nearer source frame instead of a
+     * ghosted mix.
+     */
+    const val COMPOSITE_ADAPTIVE = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uPrev;
+uniform sampler2D uNext;
+uniform sampler2D uMv;
+uniform vec2 uRange;
+uniform vec2 uTexel;
+uniform float uT;
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+void main() {
+    vec3 pc = texture2D(uPrev, vUv).rgb;
+    vec3 nc = texture2D(uNext, vUv).rgb;
+    // Local frame difference: centre plus the 4-neighbourhood, on luma.
+    float diff = abs(luma(pc) - luma(nc));
+    diff += abs(luma(texture2D(uPrev, vUv + vec2(uTexel.x, 0.0)).rgb) - luma(texture2D(uNext, vUv + vec2(uTexel.x, 0.0)).rgb));
+    diff += abs(luma(texture2D(uPrev, vUv - vec2(uTexel.x, 0.0)).rgb) - luma(texture2D(uNext, vUv - vec2(uTexel.x, 0.0)).rgb));
+    diff += abs(luma(texture2D(uPrev, vUv + vec2(0.0, uTexel.y)).rgb) - luma(texture2D(uNext, vUv + vec2(0.0, uTexel.y)).rgb));
+    diff += abs(luma(texture2D(uPrev, vUv - vec2(0.0, uTexel.y)).rgb) - luma(texture2D(uNext, vUv - vec2(0.0, uTexel.y)).rgb));
+    diff *= 0.2;
+    vec2 d = (texture2D(uMv, vUv).rg * 2.0 - 1.0) * uRange;
+    vec3 a = texture2D(uPrev, vUv + uT * d).rgb;
+    vec3 b = texture2D(uNext, vUv - (1.0 - uT) * d).rgb;
+    vec3 cross = mix(pc, nc, uT);
+    vec3 mc = mix(a, b, uT);
+    vec3 nearer = uT < 0.5 ? a : b;
+    float agree = 1.0 - smoothstep(0.12, 0.35, length(a - b));
+    float rangeLen = max(uRange.x, uRange.y);
+    float motion = smoothstep(0.0, 0.6, rangeLen > 0.0 ? length(d) / rangeLen : 0.0);
+    float activity = clamp(max(motion, smoothstep(0.03, 0.18, diff)), 0.0, 1.0);
+    vec3 moving = mix(mc, nearer, (1.0 - agree) * motion);
+    gl_FragColor = vec4(mix(cross, moving, activity), 1.0);
+}
+"""
+
+    /**
+     * Block Matching composite with overlapped block motion compensation (OBMC, simplified):
+     * instead of warping with the single smoothed vector at this pixel, the four neighbouring
+     * block-centre vectors each warp the pixel and the results are blended with raised-cosine
+     * window weights based on the pixel's position inside its block, which hides the block
+     * boundaries of the plain per-pixel warp. Falls back toward a cross-fade where the four
+     * warps disagree strongly.
+     */
+    const val COMPOSITE_OBMC = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uPrev;
+uniform sampler2D uNext;
+uniform sampler2D uMv;
+uniform vec2 uRange;
+uniform vec2 uLowSize;
+uniform float uT;
+const float PI = 3.14159265;
+vec2 vecAt(vec2 cell) {
+    return (texture2D(uMv, (cell + 0.5) / uLowSize).rg * 2.0 - 1.0) * uRange;
+}
+void main() {
+    vec3 cross = mix(texture2D(uPrev, vUv).rgb, texture2D(uNext, vUv).rgb, uT);
+    vec2 p = vUv * uLowSize - 0.5;
+    vec2 base = floor(p);
+    vec2 f = p - base;
+    float wx0 = 0.5 + 0.5 * cos(PI * f.x);
+    float wy0 = 0.5 + 0.5 * cos(PI * f.y);
+    // Neighbour weights: (wx for the left centre, 1-wx for the right one) x (same in y).
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    float errAcc = 0.0;
+    for (int j = 0; j <= 1; j++) {
+        for (int i = 0; i <= 1; i++) {
+            vec2 cell = base + vec2(float(i), float(j));
+            float w = (i == 0 ? wx0 : 1.0 - wx0) * (j == 0 ? wy0 : 1.0 - wy0);
+            vec2 d = vecAt(cell);
+            vec3 a = texture2D(uPrev, vUv + uT * d).rgb;
+            vec3 b = texture2D(uNext, vUv - (1.0 - uT) * d).rgb;
+            acc += mix(a, b, uT) * w;
+            errAcc += length(a - b) * w;
+            wsum += w;
+        }
+    }
+    vec3 obmc = wsum > 1e-5 ? acc / wsum : cross;
+    float err = wsum > 1e-5 ? errAcc / wsum : 0.0;
+    gl_FragColor = vec4(mix(obmc, cross, smoothstep(0.15, 0.40, err)), 1.0);
+}
+"""
+
+    /**
+     * Motion-Compensated Median (simplified): three candidates for every output pixel — the
+     * forward warp of prev, the backward warp of next, and the plain cross-fade — combined by a
+     * per-channel median (the cross-fade clamped between the two warps). Where one warp is an
+     * outlier (occlusion on one side) the median discards it instead of averaging it in.
+     */
+    const val COMPOSITE_MEDIAN = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uPrev;
+uniform sampler2D uNext;
+uniform sampler2D uMv;
+uniform vec2 uRange;
+uniform float uT;
+void main() {
+    vec3 pc = texture2D(uPrev, vUv).rgb;
+    vec3 nc = texture2D(uNext, vUv).rgb;
+    vec2 d = (texture2D(uMv, vUv).rg * 2.0 - 1.0) * uRange;
+    vec3 a = texture2D(uPrev, vUv + uT * d).rgb;
+    vec3 b = texture2D(uNext, vUv - (1.0 - uT) * d).rgb;
+    vec3 cross = mix(pc, nc, uT);
+    // Per-channel median of (a, b, cross): cross clamped into the [min(a,b), max(a,b)] range.
+    vec3 med = clamp(cross, min(a, b), max(a, b));
+    gl_FragColor = vec4(med, 1.0);
+}
+"""
+
     /** Luma at 1/4 resolution: four bilinear taps one source texel from the centre ≈ a 4x4 box. */
     const val LUMA_DOWN4 = """$PRECISION
 varying vec2 vUv;

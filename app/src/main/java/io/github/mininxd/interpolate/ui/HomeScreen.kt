@@ -111,6 +111,7 @@ import io.github.mininxd.interpolate.engine.ModeFamily
 import io.github.mininxd.interpolate.engine.OutputCodec
 import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.ai.AiModel
+import io.github.mininxd.interpolate.engine.ai.FaceModel
 import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
 import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import io.github.mininxd.interpolate.engine.TargetFps
@@ -243,6 +244,10 @@ fun HomeScreen(viewModel: MainViewModel) {
                         lastUpscaleBackend = ui.lastUpscaleBackend,
                         onUpscale = viewModel::setUpscale,
                         onUpscaleModel = viewModel::setUpscaleModel,
+                        faceEnhance = ui.faceEnhance,
+                        faceModelReady = ui.faceModelReady,
+                        lastFaceBackend = ui.lastFaceBackend,
+                        onFaceEnhance = viewModel::setFaceEnhance,
                         hevcAvailable = ui.hevcAvailable,
                         modelsReady = ui.modelsReady,
                         lastBackend = ui.lastBackend,
@@ -472,6 +477,10 @@ private fun OptionsCard(
     lastUpscaleBackend: String?,
     onUpscale: (UpscaleFactor) -> Unit,
     onUpscaleModel: (UpscaleModel) -> Unit,
+    faceEnhance: Boolean,
+    faceModelReady: Boolean,
+    lastFaceBackend: String?,
+    onFaceEnhance: (Boolean) -> Unit,
     hevcAvailable: Boolean,
     modelsReady: Set<AiModel>,
     lastBackend: Map<AiModel, String>,
@@ -540,6 +549,14 @@ private fun OptionsCard(
                 enabled = enabled,
                 onUpscale = onUpscale,
                 onModel = onUpscaleModel,
+            )
+            Spacer(Modifier.height(18.dp))
+            FaceEnhanceSection(
+                faceEnhance = faceEnhance,
+                modelReady = faceModelReady,
+                lastBackend = lastFaceBackend,
+                enabled = enabled,
+                onFaceEnhance = onFaceEnhance,
             )
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.codec_title), style = MaterialTheme.typography.titleMedium)
@@ -653,10 +670,77 @@ private fun UpscaleSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun FaceEnhanceSection(
+    faceEnhance: Boolean,
+    modelReady: Boolean,
+    lastBackend: String?,
+    enabled: Boolean,
+    onFaceEnhance: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val model = FaceModel.DEFAULT
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.face_title), style = MaterialTheme.typography.titleMedium)
+        Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
+    }
+    Spacer(Modifier.height(10.dp))
+    ConnectedChoice(
+        options = listOf(
+            false to stringResource(R.string.upscale_off),
+            true to stringResource(R.string.face_on),
+        ),
+        selected = faceEnhance,
+        enabled = enabled,
+        onSelect = onFaceEnhance,
+    )
+    AnimatedVisibility(faceEnhance) {
+        Column {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.face_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.Info, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    stringResource(R.string.face_warning),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    lastBackend?.let { stringResource(R.string.backend_last, it) } ?: stringResource(R.string.backend_order),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (modelReady) stringResource(R.string.model_ready, model.license)
+                else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.downloadBytes), model.license),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+}
+
 private fun UpscaleModel.descRes(): Int = when (this) {
     UpscaleModel.GENERAL_X4V3 -> R.string.upscale_model_general_desc
     UpscaleModel.X4PLUS -> R.string.upscale_model_x4plus_desc
     UpscaleModel.ANIME_6B -> R.string.upscale_model_anime_desc
+    UpscaleModel.REALCUGAN_PRO -> R.string.upscale_model_realcugan_desc
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -867,6 +951,9 @@ private fun InterpolationMode.labelRes(): Int = when (this) {
     InterpolationMode.DUPLICATE -> R.string.mode_duplicate
     InterpolationMode.BLEND -> R.string.mode_blend
     InterpolationMode.BLOCK_MATCHING -> R.string.mode_block
+    InterpolationMode.MOTION_ADAPTIVE -> R.string.mode_adaptive
+    InterpolationMode.BLOCK_MATCHING_OBMC -> R.string.mode_obmc
+    InterpolationMode.MC_MEDIAN -> R.string.mode_median
     InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow
     InterpolationMode.PHASE_BASED -> R.string.mode_phase
     InterpolationMode.SPLATTING -> R.string.mode_splat
@@ -878,6 +965,9 @@ private fun InterpolationMode.subRes(): Int? = when (this) {
     InterpolationMode.DUPLICATE -> R.string.mode_duplicate_sub
     InterpolationMode.BLEND -> R.string.mode_blend_sub
     InterpolationMode.BLOCK_MATCHING -> R.string.mode_block_sub
+    InterpolationMode.MOTION_ADAPTIVE -> null
+    InterpolationMode.BLOCK_MATCHING_OBMC -> R.string.mode_obmc_sub
+    InterpolationMode.MC_MEDIAN -> null
     InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow_sub
     InterpolationMode.PHASE_BASED -> null
     InterpolationMode.SPLATTING -> R.string.mode_splat_sub
@@ -889,6 +979,9 @@ private fun InterpolationMode.descRes(): Int = when (this) {
     InterpolationMode.DUPLICATE -> R.string.mode_duplicate_desc
     InterpolationMode.BLEND -> R.string.mode_blend_desc
     InterpolationMode.BLOCK_MATCHING -> R.string.mode_block_desc
+    InterpolationMode.MOTION_ADAPTIVE -> R.string.mode_adaptive_desc
+    InterpolationMode.BLOCK_MATCHING_OBMC -> R.string.mode_obmc_desc
+    InterpolationMode.MC_MEDIAN -> R.string.mode_median_desc
     InterpolationMode.OPTICAL_FLOW -> R.string.mode_flow_desc
     InterpolationMode.PHASE_BASED -> R.string.mode_phase_desc
     InterpolationMode.SPLATTING -> R.string.mode_splat_desc
@@ -1249,6 +1342,10 @@ private fun DoneCard(done: JobState.Done, onOpen: () -> Unit, onShare: () -> Uni
                 BackendPill(
                     stringResource(R.string.upscaled_with, done.upscale.factor, done.upscaleModel.displayName, done.upscaleBackend ?: "?"),
                 )
+            }
+            if (done.faceEnhance) {
+                Spacer(Modifier.height(8.dp))
+                BackendPill(stringResource(R.string.face_enhanced_with, done.faceBackend ?: "?"))
             }
             if (done.downscaled) {
                 Spacer(Modifier.height(6.dp))

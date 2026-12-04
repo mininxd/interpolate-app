@@ -23,6 +23,13 @@
     <string name="mode_block_desc">Motion estimation and compensation: block search on a 1/8 size copy, then a motion-compensated warp with a cross-fade fallback at occlusions. High quality adds an EPZS-style candidate search at 1/4 size in both directions and lets each pixel pick the better direction (slower, Experimental).</string>
     <string name="mode_block_fast">Standard</string>
     <string name="mode_block_hq">High quality</string>
+    <string name="mode_adaptive">Motion-Adaptive Interpolation</string>
+    <string name="mode_adaptive_desc">Simplified motion-adaptive method: per pixel, the local frame difference and the block-matching vector magnitude pick the recipe — a cross-fade where nothing moves, the motion-compensated blend where the warp agrees, and the nearer warped frame where it does not. Less ghosting than plain blending on fast motion.</string>
+    <string name="mode_obmc">Block Matching with OBMC</string>
+    <string name="mode_obmc_sub">Overlapped Block Motion Compensation</string>
+    <string name="mode_obmc_desc">Simplified OBMC: the Block Matching motion field, composited by warping with the four neighbouring block-centre vectors and blending them with raised-cosine window weights based on the pixel\'s position inside its block. Reduces the blocking artefacts of the plain per-pixel warp.</string>
+    <string name="mode_median">Motion-Compensated Median</string>
+    <string name="mode_median_desc">Simplified: three candidates per pixel — the forward warp of the previous frame, the backward warp of the next frame, and the plain cross-fade — combined by a per-channel median, which discards a one-sided warp outlier (occlusion) instead of averaging it in.</string>
     <string name="mode_flow">Classical Optical Flow</string>
     <string name="mode_flow_sub">Farneback / Lucas-Kanade / TV-L1</string>
     <string name="mode_flow_desc">Dense sub-pixel flow with pyramidal Lucas-Kanade (4 levels, 3 iterations each), then a flow-guided warp. Farneback and TV-L1 are not implemented. May wobble on fast or repeating textures.</string>
@@ -46,7 +53,7 @@
     <string name="upscale_off">Off</string>
     <string name="upscale_x2">2×</string>
     <string name="upscale_x4">4×</string>
-    <string name="upscale_desc">Real-ESRGAN super-resolution on every output frame, after interpolation. Each frame is cut into 128 px tiles that run through the network on the NPU, GPU or CPU, so memory stays low at any size. 2× runs the 4× model and filters the result down.</string>
+    <string name="upscale_desc">Super-resolution on every output frame, after interpolation. Each frame is cut into tiles (128 px for the Real-ESRGAN models, 256 px for RealCUGAN-Pro) that run through the network on the NPU, GPU or CPU, so memory stays low at any size. 2× runs a 4× model and filters the result down; a 2× model asked for 4× runs twice.</string>
     <string name="upscale_warning">Very slow and heavy: expect seconds to minutes per frame without a supported NPU, and the phone will get warm. Start with a few seconds of video, or pick Original to skip interpolation.</string>
     <string name="upscale_output">Output: %1$d×%2$d at %3$d fps</string>
     <string name="upscale_capped">Your encoder can\'t write %1$d×%2$d at %3$d fps, so the output is limited to %4$d×%5$d. A lower frame rate (or Original) allows a bigger size.</string>
@@ -55,6 +62,12 @@
     <string name="upscale_model_general_desc">Small and fast (3.5 MB). A good default for real-world video.</string>
     <string name="upscale_model_x4plus_desc">Larger and sharper on photos (67 MB, 62 MB download). About 10× slower than realesr-general-x4v3.</string>
     <string name="upscale_model_anime_desc">Tuned for anime and illustrations (18 MB). About 3–4× slower than realesr-general-x4v3. Converted for LiteRT from the official weights.</string>
+    <string name="upscale_model_realcugan_desc">Real-CUGAN Pro, native 2× (2.6 MB model, 15.6 MB download). Conservative variant: gentle sharpening, good for noisy or compressed video. Asking for 4× runs it twice, so 4× is much slower.</string>
+    <string name="face_title">Face Enhance</string>
+    <string name="face_on">On</string>
+    <string name="face_desc">GFPGAN v1.4 face restoration on every output frame, after interpolation (and before upscaling). The largest detected face per frame is restored and blended back in.</string>
+    <string name="face_warning">Very experimental and very slow: a one-time 431 MB model download, roughly 1.2 GB of free memory needed, and seconds per frame without a supported NPU. Only frontal faces are detected, only the largest face per frame is enhanced, and the alignment is a simple eye-based crop, so results vary. Start with a few seconds of video.</string>
+    <string name="face_enhanced_with">Face enhanced · GFPGAN · %1$s</string>
     <string name="start_upscale">Upscale %d×</string>
     <string name="working_upscale">Upscaling…</string>
     <string name="upscaling_on">Upscaling on %1$s</string>

@@ -17,6 +17,7 @@ import io.github.mininxd.interpolate.engine.OutputCodec
 import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.ai.AiModel
+import io.github.mininxd.interpolate.engine.ai.FaceModel
 import io.github.mininxd.interpolate.engine.ai.ModelStore
 import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
 import io.github.mininxd.interpolate.engine.ai.UpscaleModel
@@ -68,6 +69,8 @@ sealed interface JobState {
         val upscale: UpscaleFactor = UpscaleFactor.OFF,
         val upscaleModel: UpscaleModel? = null,
         val upscaleBackend: String? = null,
+        val faceEnhance: Boolean = false,
+        val faceBackend: String? = null,
     ) : JobState {
         val downscaled: Boolean
             get() = width < sourceWidth * 0.95 || height < sourceHeight * 0.95
@@ -101,12 +104,18 @@ data class UiState(
     val highQuality: Boolean = false,
     val upscale: UpscaleFactor = UpscaleFactor.OFF,
     val upscaleModel: UpscaleModel = UpscaleModel.DEFAULT,
+    /** GFPGAN face enhancement on every output frame (Experimental). */
+    val faceEnhance: Boolean = false,
     val hevcAvailable: Boolean = false,
     /** Models already downloaded to the device. */
     val modelsReady: Set<AiModel> = emptySet(),
     val upscaleModelsReady: Set<UpscaleModel> = emptySet(),
+    /** Whether the GFPGAN model is already downloaded to the device. */
+    val faceModelReady: Boolean = false,
     /** Accelerator the upscaler used on its last run on this device. */
     val lastUpscaleBackend: String? = null,
+    /** Accelerator the face enhancer used on its last run on this device. */
+    val lastFaceBackend: String? = null,
     /** Accelerator each model used on its last run on this device. */
     val lastBackend: Map<AiModel, String> = emptyMap(),
 )
@@ -123,6 +132,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?.let { runCatching { UpscaleFactor.valueOf(it) }.getOrNull() } ?: UpscaleFactor.OFF,
             upscaleModel = prefs.getString(PREF_UPSCALE_MODEL, null)
                 ?.let { runCatching { UpscaleModel.valueOf(it) }.getOrNull() } ?: UpscaleModel.DEFAULT,
+            faceEnhance = prefs.getBoolean(PREF_FACE_ENHANCE, false),
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -252,8 +262,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val backends = AiModel.entries.mapNotNull { m -> prefs.getString(PREF_BACKEND + m.name, null)?.let { m to it } }.toMap()
             val upReady = UpscaleModel.entries.filter { ModelStore.isReady(ctx, it) }.toSet()
             val upBackend = prefs.getString(PREF_UPSCALE_BACKEND, null)
+            val faceReady = ModelStore.isReady(ctx, FaceModel.DEFAULT)
+            val faceBackend = prefs.getString(PREF_FACE_BACKEND, null)
             _ui.update {
-                it.copy(modelsReady = ready, lastBackend = backends, upscaleModelsReady = upReady, lastUpscaleBackend = upBackend)
+                it.copy(
+                    modelsReady = ready, lastBackend = backends, upscaleModelsReady = upReady,
+                    lastUpscaleBackend = upBackend, faceModelReady = faceReady, lastFaceBackend = faceBackend,
+                )
             }
         }
     }
@@ -267,6 +282,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val up = done.upscaleBackend
         if (up != null && prefs.getString(PREF_UPSCALE_BACKEND, null) != up) {
             prefs.edit().putString(PREF_UPSCALE_BACKEND, up).apply()
+        }
+        val face = done.faceBackend
+        if (face != null && prefs.getString(PREF_FACE_BACKEND, null) != face) {
+            prefs.edit().putString(PREF_FACE_BACKEND, face).apply()
         }
         refreshModels()
     }
@@ -320,6 +339,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString(PREF_UPSCALE_MODEL, model.name).apply()
         _ui.update { it.copy(upscaleModel = model) }
     }
+    fun setFaceEnhance(value: Boolean) {
+        if (_ui.value.faceEnhance != value) dismissFinished()
+        prefs.edit().putBoolean(PREF_FACE_ENHANCE, value).apply()
+        _ui.update { it.copy(faceEnhance = value) }
+    }
 
     /** Hide a finished job card without dropping the selected video. */
     fun dismissFinished() {
@@ -341,6 +365,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 highQuality = state.highQuality && state.mode.hasQualityOption,
                 upscale = state.upscale,
                 upscaleModel = state.upscaleModel,
+                faceEnhance = state.faceEnhance,
             ),
             TargetFps.effective(state.targetFps, video.fps),
         )
@@ -378,6 +403,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val PREF_UPSCALE = "upscale"
         const val PREF_UPSCALE_MODEL = "upscale_model"
         const val PREF_UPSCALE_BACKEND = "upscale_backend"
+        const val PREF_FACE_ENHANCE = "face_enhance"
+        const val PREF_FACE_BACKEND = "face_backend"
         const val PREF_AUTO_UPDATE = "auto_update_check"
         const val PREF_LAST_UPDATE_CHECK = "last_update_check"
         const val DAY_MS = 24L * 60 * 60 * 1000
@@ -417,6 +444,8 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             upscaleModel = outputData.getString(InterpolateWorker.KEY_UPSCALE_MODEL)
                 ?.let { runCatching { UpscaleModel.valueOf(it) }.getOrNull() },
             upscaleBackend = outputData.getString(InterpolateWorker.KEY_UPSCALE_BACKEND),
+            faceEnhance = outputData.getBoolean(InterpolateWorker.KEY_FACE_ENHANCE, false),
+            faceBackend = outputData.getString(InterpolateWorker.KEY_FACE_BACKEND),
         )
     } ?: JobState.Failed("No output")
     WorkInfo.State.FAILED -> JobState.Failed(outputData.getString(InterpolateWorker.KEY_ERROR) ?: "Unknown error")

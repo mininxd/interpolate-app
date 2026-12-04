@@ -52,6 +52,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
             upscale = runCatching { UpscaleFactor.valueOf(inputData.getString(KEY_UPSCALE)!!) }.getOrDefault(UpscaleFactor.OFF),
             upscaleModel = runCatching { UpscaleModel.valueOf(inputData.getString(KEY_UPSCALE_MODEL)!!) }
                 .getOrDefault(UpscaleModel.DEFAULT),
+            faceEnhance = inputData.getBoolean(KEY_FACE_ENHANCE, false),
         )
 
         runCatching { setForeground(foregroundInfo(0, indeterminate = true)) }
@@ -74,6 +75,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                                 KEY_STAGE to p.stage.name,
                                 KEY_BACKEND to p.backend?.label,
                                 KEY_UPSCALE_BACKEND to p.upscaleBackend?.label,
+                                KEY_FACE_BACKEND to p.faceBackend?.label,
                                 KEY_MODEL_NAME to p.modelName,
                             ),
                         )
@@ -106,6 +108,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                     KEY_UPSCALE to options.upscale.name,
                     KEY_UPSCALE_MODEL to options.upscaleModel.name,
                     KEY_UPSCALE_BACKEND to result.upscaleBackend?.label,
+                    KEY_FACE_ENHANCE to options.faceEnhance,
+                    KEY_FACE_BACKEND to result.faceBackend?.label,
                 ),
             )
         } catch (e: CancellationException) {
@@ -161,6 +165,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_UPSCALE = "upscale"
         const val KEY_UPSCALE_MODEL = "upscale_model"
         const val KEY_UPSCALE_BACKEND = "upscale_backend"
+        const val KEY_FACE_ENHANCE = "face_enhance"
+        const val KEY_FACE_BACKEND = "face_backend"
         const val KEY_MODEL_NAME = "model_name"
         const val KEY_PROGRESS = "progress"
         const val KEY_RENDER_FPS = "render_fps"
@@ -189,6 +195,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                         KEY_HIGH_QUALITY to options.highQuality,
                         KEY_UPSCALE to options.upscale.name,
                         KEY_UPSCALE_MODEL to options.upscaleModel.name,
+                        KEY_FACE_ENHANCE to options.faceEnhance,
                         KEY_DISPLAY_FPS to displayFps,
                     ),
                 )

@@ -5,7 +5,7 @@
 **Turn any video into buttery-smooth 60, 90 or 120 fps — and optionally upscale it 2× or 4× — entirely on your phone, with GPU shaders or AI on the NPU.**
 
 [![Build](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml/badge.svg)](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-1.1-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
+[![Version](https://img.shields.io/badge/version-1.2-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
 [![minSdk](https://img.shields.io/badge/minSdk-29%20(Android%2010)-3DDC84?logo=android&logoColor=white)](#requirements)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
@@ -16,9 +16,10 @@
 ## ✨ Features
 
 - **60, 90 or 120 fps output** — pick the target in the app. 24, 25, 30, 50 fps or variable-frame-rate phone recordings are retimed onto a constant frame-rate grid.
-- **Eight interpolation modes to experiment with** — six GPU shader modes and two AI modes (see [the table below](#-interpolation-modes)). Anything approximate is labelled **Experimental** in the app.
+- **Eleven interpolation modes to experiment with** — nine GPU shader modes and two AI modes (see [the table below](#-interpolation-modes)). Anything approximate is labelled **Experimental** in the app.
 - **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
-- **Optional Real-ESRGAN upscaling (Experimental)** — Off / 2× / 4× after interpolation, or upscale-only at the original frame rate. Three models to pick from, downloaded on first use. See [Upscaling](#-upscaling-experimental).
+- **Optional upscaling (Experimental)** — Off / 2× / 4× after interpolation, or upscale-only at the original frame rate. Four models to pick from (Real-ESRGAN and RealCUGAN-Pro), downloaded on first use. See [Upscaling](#-upscaling-experimental).
+- **Optional GFPGAN face enhancement (Experimental)** — restores the largest detected face in every output frame. One-time 431 MB download, very slow. See [Face enhancement](#-face-enhancement-experimental).
 - **In-app updates** — *Check for updates* in the ⋮ menu reads the latest GitHub release, shows its notes, downloads the APK inside the app, verifies it against the release's `SHA256SUMS.txt` and hands it to the Android installer. Optional automatic check on launch.
 - **Tweak and re-run** — after a job finishes, changing any setting (frame rate, mode, quality, codec or upscale) clears the result card and brings back the *Interpolate to N fps* / *Upscale N×* button for the same video. The saved file stays in `Movies/Interpolate`.
 - **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
@@ -37,11 +38,14 @@
 | 1 | **Frame Duplication** (Nearest-Neighbor) | GPU shaders | Repeats the nearest original frame. No new images, just a constant output frame rate. | ⚡⚡⚡⚡ | Stable |
 | 2 | **Frame Blending** (Linear / Cross-Dissolve) | GPU shaders | Cross-fades neighbouring frames. | ⚡⚡⚡⚡ | Stable |
 | 3 | **Block Matching** (MEMC / EPZS) *(default, Recommended)* | GPU shaders | Block search on a 1/8 luma copy, motion-compensated warp, cross-fade fallback at occlusions. **High quality** option: EPZS-style candidate refinement at 1/4 size in **both** directions, each pixel picks the direction whose warp agrees best (Experimental). | ⚡⚡⚡ / ⚡⚡ | Stable / Experimental |
-| 4 | **Classical Optical Flow** (Farneback / Lucas-Kanade / TV-L1) | GPU shaders | Dense sub-pixel pyramidal Lucas-Kanade (4 levels, 3 iterations each), vectors packed 16 bits per component into RGBA8. Farneback and TV-L1 are not implemented. | ⚡⚡ | Experimental |
-| 5 | **Phase-Based Interpolation** | GPU shaders | Simplified: a 4-level Riesz pyramid of the luma at half size; each band's local phase difference is scaled by the output time and its amplitude cross-faded. Colour and the finest detail are cross-faded. Best on small, smooth motion; rings on large motion. | ⚡⚡ | Experimental |
-| 6 | **Deep Optical Flow / Splatting** (DAIN / Softmax Splatting) | GPU shaders | Softmax splatting **without a network**: Lucas-Kanade flow in both directions, each frame forward-splatted to the output time with weights `exp(−24·z)` where `z` is the brightness-constancy error, normalised, holes filled with a cross-fade. Not the DAIN network and not a deep flow model. | ⚡⚡ | Experimental |
-| 7 | **Intermediate Flow Estimation** (IFNet / RIFE) | AI | [RIFE 4.25 Lite](https://github.com/hzwer/Practical-RIFE). **Fast** option: once per frame pair at the halfway point, other in-between frames fade toward it (90/120 fps only partly AI). **Quality** option: applied recursively on a 1/8 time grid, up to 7 runs per pair. | 🐢 / 🐢🐢 | Experimental |
-| 8 | **Diffusion / Transformer-Based Synthesis** (FILM / EMA-VFI) | AI | [FILM](https://github.com/google-research/frame-interpolation) once per output frame at the exact time. Neither a diffusion model nor EMA-VFI is included. Usually falls back to the CPU and needs about 3 GB of free memory (the app checks before starting). | 🐢🐢🐢 | Experimental |
+| 4 | **Motion-Adaptive Interpolation** | GPU shaders | Simplified motion-adaptive method: per pixel, the local frame difference and the block-matching vector magnitude pick the recipe — cross-fade where nothing moves, motion-compensated blend where the warp agrees, the nearer warped frame where it does not. Less ghosting than plain blending on fast motion. | ⚡⚡⚡ | Experimental |
+| 5 | **Block Matching with OBMC** (Overlapped Block Motion Compensation) | GPU shaders | Simplified OBMC: the Block Matching motion field, composited by warping with the four neighbouring block-centre vectors and blending them with raised-cosine window weights based on the pixel's position inside its block. Reduces blocking artefacts of the plain per-pixel warp. | ⚡⚡⚡ | Experimental |
+| 6 | **Motion-Compensated Median** | GPU shaders | Simplified: three candidates per pixel — forward warp, backward warp, plain cross-fade — combined by a per-channel median, which discards a one-sided warp outlier (occlusion) instead of averaging it in. | ⚡⚡⚡ | Experimental |
+| 7 | **Classical Optical Flow** (Farneback / Lucas-Kanade / TV-L1) | GPU shaders | Dense sub-pixel pyramidal Lucas-Kanade (4 levels, 3 iterations each), vectors packed 16 bits per component into RGBA8. Farneback and TV-L1 are not implemented. | ⚡⚡ | Experimental |
+| 8 | **Phase-Based Interpolation** | GPU shaders | Simplified: a 4-level Riesz pyramid of the luma at half size; each band's local phase difference is scaled by the output time and its amplitude cross-faded. Colour and the finest detail are cross-faded. Best on small, smooth motion; rings on large motion. | ⚡⚡ | Experimental |
+| 9 | **Deep Optical Flow / Splatting** (DAIN / Softmax Splatting) | GPU shaders | Softmax splatting **without a network**: Lucas-Kanade flow in both directions, each frame forward-splatted to the output time with weights `exp(−24·z)` where `z` is the brightness-constancy error, normalised, holes filled with a cross-fade. Not the DAIN network and not a deep flow model. | ⚡⚡ | Experimental |
+| 10 | **Intermediate Flow Estimation** (IFNet / RIFE) | AI | [RIFE 4.25 Lite](https://github.com/hzwer/Practical-RIFE). **Fast** option: once per frame pair at the halfway point, other in-between frames fade toward it (90/120 fps only partly AI). **Quality** option: applied recursively on a 1/8 time grid, up to 7 runs per pair. | 🐢 / 🐢🐢 | Experimental |
+| 11 | **Diffusion / Transformer-Based Synthesis** (FILM / EMA-VFI) | AI | [FILM](https://github.com/google-research/frame-interpolation) once per output frame at the exact time. Neither a diffusion model nor EMA-VFI is included. Usually falls back to the CPU and needs about 3 GB of free memory (the app checks before starting). | 🐢🐢🐢 | Experimental |
 
 Measured on a 1280×720 synthetic test clip (30 → 60 fps on the emulator, PSNR of the synthesized frames against ground truth; the H.264 ceiling for untouched frames is about 29.7 dB): Block Matching High quality 28.8 dB, RIFE 28.5 dB, Block Matching 28.2 dB, Splatting 27.3 dB, Optical Flow 26.2 dB, Frame Blending 24.9 dB, Phase-Based 24.6 dB, Frame Duplication 22.3 dB.
 
@@ -59,21 +63,32 @@ Measured on a 1280×720 synthetic test clip (30 → 60 fps on the emulator, PSNR
 
 ## 🔍 Upscaling (Experimental)
 
-An optional **Upscale** section sits below the interpolation modes: **Off**, **2×** or **4×**. When it is on, every output frame (after interpolation) goes through a [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) network:
+An optional **Upscale** section sits below the interpolation modes: **Off**, **2×** or **4×**. When it is on, every output frame (after interpolation) goes through a super-resolution network ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) or Real-CUGAN):
 
 1. The finished frame is composed at source size into an offscreen buffer and read back once.
-2. It is cut into 128×128 tiles with a 12 px overlap (clamped at the edges), and each tile runs through the network on the **NPU → GPU → GPU + CPU → CPU** (the same LiteRT fallback as the AI modes; the accelerator in use is shown while processing and on the result).
-3. Each 512×512 result is uploaded to a mipmapped texture and only its centre is drawn into the matching rectangle of the encoder surface, so memory stays at one source-size frame plus one tile, at any output size.
+2. It is cut into tiles with a 12 px overlap (clamped at the edges) — 128×128 tiles for the Real-ESRGAN models, 256×256 for RealCUGAN-Pro — and each tile runs through the network on the **NPU → GPU → GPU + CPU → CPU** (the same LiteRT fallback as the AI modes; the accelerator in use is shown while processing and on the result).
+3. Each result tile (512×512 for the 4× models) is uploaded to a mipmapped texture and only its centre is drawn into the matching rectangle of the encoder surface, so memory stays at one source-size frame plus one tile, at any output size.
 
-All three models are 4× networks; **2×** runs the 4× model and filters the result down. Pick **Original** as the frame rate to skip interpolation and only upscale.
+Tile size and native scale are per-model properties. The Real-ESRGAN models are 4× networks; **2×** runs the 4× model and filters the result down. RealCUGAN-Pro is a native 2× network: **2×** is a single pass, and **4×** runs the network twice at framebuffer level (the full 2× frame is produced offscreen, then tiled through the network again). Pick **Original** as the frame rate to skip interpolation and only upscale.
 
 | Model | Size | Speed | Source | License |
 |---|---|---|---|---|
 | `realesr-general-x4v3` *(default)* | 3.5 MB | fastest | [litert-community/real-esrgan-x4v3-litert](https://huggingface.co/litert-community/real-esrgan-x4v3-litert) (official LiteRT export, pinned commit) | BSD-3-Clause |
 | `RealESRGAN_x4plus` | 67 MB (62 MB zip download) | ~10× slower | [Qualcomm AI Hub Models](https://huggingface.co/qualcomm/Real-ESRGAN-x4plus) TFLite float asset, v0.67.0 | BSD-3-Clause |
 | `RealESRGAN_x4plus_anime_6B` | 18 MB | ~3–4× slower | Converted for LiteRT from the [official weights](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.2.4) with `litert-torch`; hosted on this repo's [`models` branch](https://github.com/mininxd/interpolate-app/tree/models) with the conversion script | BSD-3-Clause |
+| `RealCUGAN-Pro x2 conservative` | 2.6 MB (15.6 MB zip download) | native 2×; 4× runs it twice | [MihonLift models-v1 LiteRT pack](https://github.com/AlexZorzi/MihonLift/releases/tag/models-v1) (`realcugan-pro-x2-conservative.tflite`, extracted from the pack zip) | MIT |
 
-Every model is downloaded once, on first use, and checked against a pinned SHA-256 (the Qualcomm zip is verified, extracted and verified again).
+Every model is downloaded once, on first use, and checked against a pinned SHA-256 (zip packs are verified, extracted and verified again).
+
+## 🪞 Face enhancement (Experimental)
+
+An optional **Face Enhance** toggle sits below the Upscale section. When it is on, every output frame (after interpolation, before upscaling) is read back and its largest detected face is restored with [GFPGAN v1.4](https://github.com/TencentARC/GFPGAN) and blended back in:
+
+1. Faces are found with the platform `android.media.FaceDetector` (no extra dependency); only the **largest** face is used.
+2. A square crop is built from the face's eye midpoint and eye distance (side ≈ 3.2 × eye distance, eyes above the crop centre — a simplified eye-based alignment, **not** the landmark similarity warp GFPGAN is usually run with), resized to 512×512 and normalised to [-1, 1] NCHW.
+3. GFPGAN runs through LiteRT with the usual **NPU → GPU → GPU + CPU → CPU** fallback; the result is resized back and pasted in with a feathered elliptical mask.
+
+The model is the fp16 LiteRT export from [litert-community/GFPGAN-v1.4-LiteRT](https://huggingface.co/litert-community/GFPGAN-v1.4-LiteRT) (Apache-2.0), downloaded once on first use and checked against a pinned SHA-256. **It is 431 MB, needs roughly 1.2 GB of free memory (the app checks before starting), and takes seconds per frame without a supported NPU** — a whole video at 60 fps means one restoration per output frame. Only frontal faces are detected; frames without one pass through unchanged. Start with a few seconds of video.
 
 **It is slow.** On the Android emulator's CPU, `realesr-general-x4v3` takes about 0.7 s per tile, so a 320×180 clip needs about 5 s per frame and a 720p frame roughly a minute. A supported NPU is far faster. Start with a few seconds of video. The encoder also limits the output size, and the limit is lower at high frame rates: the app shows the final size before you start and explains when the encoder caps it (a lower frame rate or **Original** allows a bigger size).
 
@@ -104,9 +119,11 @@ flowchart TB
     W --> VI[VideoInterpolator<br/>decode → GL → encode → mux]
     VI --> FR[FrameRenderer + Shaders<br/>shader modes]
     VI --> AI[AiInterpolator<br/>RIFE / FILM on LiteRT]
-    VI --> UP[Upscaler + AiUpscaler<br/>Real-ESRGAN tiles on LiteRT]
+    VI --> UP[Upscaler + AiUpscaler<br/>SR tiles on LiteRT]
+    VI --> FE[FaceEnhancer + AiFaceEnhancer<br/>GFPGAN largest face on LiteRT]
     AI --> MS[ModelStore<br/>download + SHA-256]
     UP --> MS
+    FE --> MS
     VI --> OS[OutputStore<br/>MediaStore Movies/Interpolate]
     W -->|progress / result| VM
     VM --> UPD[Updater<br/>GitHub Releases → verified APK → PackageInstaller]
@@ -125,8 +142,9 @@ flowchart LR
     E --> F[Motion / flow / phase passes<br/>or AI network on LiteRT]
     F --> I[Composite shader<br/>frame at time t]
     E -->|Original fps:<br/>frames pass through| U
-    I -->|Upscale Off| J
-    I -->|Upscale 2× / 4×| U[Upscaler<br/>128 px tiles → Real-ESRGAN<br/>NPU / GPU / CPU]
+    I --> FE[FaceEnhancer<br/>GFPGAN, largest face only<br/>only when Face Enhance is on]
+    FE -->|Upscale Off| J
+    FE -->|Upscale 2× / 4×| U[Upscaler<br/>per-model tiles → SR network<br/>NPU / GPU / CPU]
     U --> J[MediaCodec encoder<br/>H.264 / HEVC<br/>eglPresentationTimeANDROID]
     J --> M[MediaMuxer MP4]
     M --> N[MediaStore<br/>Movies/Interpolate]
@@ -145,14 +163,14 @@ The shader modes use only OpenGL ES 2.0 and stock Android media APIs, so they ar
 
 **Block Matching → High quality** adds a 1/4-resolution refinement around the coarse vectors (candidates from the pixel and its four neighbours, then a ±2 search), runs the whole search a second time with the frames swapped to get backward vectors, and blends the two warps per pixel by how well each one matches. **Classical Optical Flow** builds a 4-level luma pyramid and runs Lucas-Kanade with a 5×5 window coarse-to-fine. **Splatting** runs that flow in both directions, computes a per-pixel brightness-constancy error for each direction, and gathers the forward-splatted contributions of a 5×5 neighbourhood weighted by bilinear footprint × `exp(−24·z)`. **Phase-Based** builds Gaussian and Riesz pyramids (4 band levels at half resolution) at ingest, shifts each band's phase toward the output time where the phase difference is unambiguous, collapses the pyramid and adds the luma correction onto the cross-faded colour.
 
-When **Upscale** is on, the composited frame is drawn into an offscreen buffer instead of the encoder surface, then tiled through Real-ESRGAN and drawn into the encoder surface at 2× or 4× (see [Upscaling](#-upscaling-experimental)). With **Original** as the frame rate, interpolation is skipped and every decoded frame keeps its own timestamp.
+When **Upscale** is on, the composited frame is drawn into an offscreen buffer instead of the encoder surface, then tiled through the selected super-resolution network and drawn into the encoder surface at 2× or 4× (see [Upscaling](#-upscaling-experimental)). When **Face Enhance** is on, the composited frame first goes through the GFPGAN pass (see [Face enhancement](#-face-enhancement-experimental)) and only then to the upscaler or the encoder. With **Original** as the frame rate, interpolation is skipped and every decoded frame keeps its own timestamp.
 
 **AI modes** add one step: each decoded frame is also box-filtered to the network size and read back once (`glReadPixels`). LiteRT runs on its own thread so its GPU or NPU work never disturbs the encoder's EGL context. The network output is uploaded as a texture and composited at full resolution with the Block Matching detail layer.
 
 ## 📥 Download
 
 - **Releases:** grab the APK from the [Releases page](https://github.com/mininxd/interpolate-app/releases) (published automatically for every `v*` tag).
-- **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.1-release`** artifact (a zip containing the APK and its SHA-256).
+- **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.2-release`** artifact (a zip containing the APK and its SHA-256).
 
 Install the APK on your device (allow installs from your browser/file manager when asked). After that, the app can update itself from **⋮ → Check for updates**.
 
@@ -184,7 +202,7 @@ git clone https://github.com/mininxd/interpolate-app.git
 cd interpolate-app
 # JDK 17 and the Android SDK are required (ANDROID_HOME or local.properties: sdk.dir=...)
 ./gradlew assembleRelease
-# -> app/build/outputs/apk/release/Interpolate-v1.1-release.apk
+# -> app/build/outputs/apk/release/Interpolate-v1.2-release.apk
 ```
 
 Debug build (installs side by side with the release as `io.github.mininxd.interpolate.debug`):
@@ -196,7 +214,7 @@ Debug build (installs side by side with the release as `io.github.mininxd.interp
 CI does exactly the same in [`.github/workflows/build.yml`](.github/workflows/build.yml): JDK 17 + Gradle wrapper → `assembleRelease` → artifact upload, plus a GitHub Release when a `v*` tag is pushed:
 
 ```bash
-git tag v1.1 && git push origin v1.1
+git tag v1.2 && git push origin v1.2
 ```
 
 ## 🧰 Tech stack
@@ -220,16 +238,19 @@ app/src/main/java/io/github/mininxd/interpolate/
 ├── MainActivity.kt            # entry point, share-target handling
 ├── InterpolateApp.kt          # notification channel
 ├── engine/
-│   ├── InterpolationMode.kt   # the eight modes, their family and Experimental flag
+│   ├── InterpolationMode.kt   # the eleven modes, their family and Experimental flag
 │   ├── VideoInterpolator.kt   # decode → GL → encode → mux pipeline, retiming, AI driver
-│   ├── FrameRenderer.kt       # GL passes per mode: motion search, HQ refine, optical flow, phase pyramid, softmax splatting, AI composite
+│   ├── FrameRenderer.kt       # GL passes per mode: motion search, HQ refine, optical flow, phase pyramid, softmax splatting, adaptive/OBMC/median composites, AI composite
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
-│   ├── Upscaler.kt            # tile-based Real-ESRGAN pass into the encoder surface
+│   ├── Upscaler.kt            # tile-based super-resolution pass into the encoder surface (per-model tile/scale, two-pass when the requested factor exceeds the model's native scale)
+│   ├── FaceEnhancer.kt        # GFPGAN pass: FaceDetector largest face, eye-based crop, restore, feathered paste-back
 │   ├── ai/AiModel.kt          # interpolation model URLs, SHA-256, input sizes, licenses
-│   ├── ai/UpscaleModel.kt     # Real-ESRGAN models and the Off / 2× / 4× factor
+│   ├── ai/UpscaleModel.kt     # super-resolution models (per-model tile/scale) and the Off / 2× / 4× factor
+│   ├── ai/FaceModel.kt        # face restoration model (GFPGAN) URL, SHA-256, license
 │   ├── ai/ModelStore.kt       # one-time download + checksum (zip assets too)
 │   ├── ai/AiInterpolator.kt   # LiteRT CompiledModel with NPU → GPU → CPU fallback
 │   ├── ai/AiUpscaler.kt       # same fallback for the upscaling tile network
+│   ├── ai/AiFaceEnhancer.kt   # same fallback for the face restoration network
 │   ├── EglCore.kt / GlUtil.kt # EGL + GL helpers
 │   ├── VideoProbe.kt          # metadata & thumbnail
 │   └── OutputStore.kt         # MediaStore publishing (Movies/Interpolate)
@@ -254,6 +275,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 - The AI modes are slow on phones without a supported NPU, and they see a downscaled frame (see above). NPU support depends on the chip vendor's drivers; when the NPU cannot compile the model the app falls back to the GPU or CPU on its own.
 - The APK is larger than a shader-only app (about 17 MB) because it ships LiteRT and the NPU runtimes; the AI models themselves are downloaded only when used.
 - Upscaling is very slow without a supported NPU (seconds to minutes per frame) and heats the phone; running it together with an AI interpolation mode needs memory for both models (the app checks before starting). The emulator has no usable GPU for these models, so they run on its CPU there.
+- Face enhancement is even slower (one 431 MB GFPGAN restoration per output frame), detects only frontal faces via the platform FaceDetector, enhances only the largest face, and uses a simplified eye-based crop instead of a landmark similarity warp, so quality varies and profile or partly hidden faces are skipped.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
 - If the device encoder cannot handle the source resolution at the chosen frame rate, the output is downscaled to the largest size it supports, and the app tells you before and after the job.

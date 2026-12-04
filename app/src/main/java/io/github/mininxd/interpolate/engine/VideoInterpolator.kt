@@ -15,8 +15,10 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import io.github.mininxd.interpolate.engine.ai.AiBackend
+import io.github.mininxd.interpolate.engine.ai.AiFaceEnhancer
 import io.github.mininxd.interpolate.engine.ai.AiInterpolator
 import io.github.mininxd.interpolate.engine.ai.AiUpscaler
+import io.github.mininxd.interpolate.engine.ai.FaceModel
 import io.github.mininxd.interpolate.engine.ai.ModelFile
 import io.github.mininxd.interpolate.engine.ai.ModelStore
 import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
@@ -54,6 +56,8 @@ data class InterpolationOptions(
     /** Real-ESRGAN pass on every output frame, after interpolation. */
     val upscale: UpscaleFactor = UpscaleFactor.OFF,
     val upscaleModel: UpscaleModel = UpscaleModel.DEFAULT,
+    /** GFPGAN face enhancement pass on every output frame, after interpolation (Experimental). */
+    val faceEnhance: Boolean = false,
 )
 
 /** What the pipeline is doing right now. */
@@ -71,6 +75,8 @@ data class InterpolationProgress(
     val modelName: String? = null,
     /** Accelerator running the upscaler, when upscaling. */
     val upscaleBackend: AiBackend? = null,
+    /** Accelerator running the face enhancer, when face enhancement is on. */
+    val faceBackend: AiBackend? = null,
 )
 
 data class InterpolationResult(
@@ -85,6 +91,7 @@ data class InterpolationResult(
     val hadAudio: Boolean,
     val backend: AiBackend? = null,
     val upscaleBackend: AiBackend? = null,
+    val faceBackend: AiBackend? = null,
     /** Size asked for: the source size times the upscale factor. */
     val requestedWidth: Int = sourceWidth,
     val requestedHeight: Int = sourceHeight,
@@ -127,6 +134,8 @@ class VideoInterpolator(
         var ai: AiInterpolator? = null
         var upNet: AiUpscaler? = null
         var upscaler: Upscaler? = null
+        var faceNet: AiFaceEnhancer? = null
+        var faceEnhancer: FaceEnhancer? = null
         val callbackThread = HandlerThread("interpolate-frames").apply { start() }
         var success = false
         try {
@@ -173,7 +182,8 @@ class VideoInterpolator(
             // ---- AI model (download once, then pick an accelerator) ----
             val model = mode.model
             val upModel = options.upscaleModel.takeIf { upscale != UpscaleFactor.OFF }
-            checkMemory(listOfNotNull(model, upModel))
+            val faceModel = FaceModel.DEFAULT.takeIf { options.faceEnhance }
+            checkMemory(listOfNotNull(model, upModel, faceModel))
             if (model != null) {
                 val file = ModelStore.ensure(
                     context, model,
@@ -198,6 +208,18 @@ class VideoInterpolator(
                 }
             }
             val upscaleBackend = upNet?.backend
+            if (faceModel != null) {
+                val file = ModelStore.ensure(
+                    context, faceModel,
+                    onProgress = { f -> onProgress(InterpolationProgress(f, 0, 0f, -1, Stage.DOWNLOADING_MODEL, backend, faceModel.displayName, upscaleBackend)) },
+                    isCancelled = isCancelled,
+                )
+                if (isCancelled()) throw CancellationException("Cancelled")
+                faceNet = AiFaceEnhancer.create(context, faceModel, file) { b ->
+                    onProgress(InterpolationProgress(0f, 0, 0f, -1, Stage.PREPARING_MODEL, backend, faceModel.displayName, upscaleBackend, faceBackend = b))
+                }
+            }
+            val faceBackend = faceNet?.backend
 
             // ---- Encoder ----
             val picked = pickEncoder(options.codec.mime, reqW, reqH, fps)
@@ -225,12 +247,15 @@ class VideoInterpolator(
             // ---- GL ----
             val eglCore = EglCore(inputSurface)
             egl = eglCore
-            val up = upNet?.let { Upscaler(srcW, srcH, outW, outH, it) }
+            val up = upNet?.let { Upscaler(srcW, srcH, outW, outH, it, upscale.factor) }
             upscaler = up
-            // With upscaling, frames are composed at source size into the upscaler's buffer first.
-            val gl = if (up != null) {
+            val face = faceNet?.let { FaceEnhancer(srcW, srcH, it) }
+            faceEnhancer = face
+            // With upscaling or face enhancement, frames are composed at source size into an
+            // offscreen buffer first (face enhancement first in the chain, then upscaling).
+            val gl = if (up != null || face != null) {
                 FrameRenderer(srcW, srcH, srcW, srcH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
-                    .also { it.outputFbo = up.base.fbo }
+                    .also { it.outputFbo = face?.base?.fbo ?: up!!.base.fbo }
             } else {
                 FrameRenderer(srcW, srcH, outW, outH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
             }
@@ -279,7 +304,14 @@ class VideoInterpolator(
             fun outTime(): Double = firstPts + outIndex * frameIntervalUs
 
             fun emit(ptsUs: Long) {
-                up?.present(isCancelled)
+                if (face != null && up != null) {
+                    face.present(up.base.fbo, srcW, srcH, isCancelled)
+                    up.present(isCancelled)
+                } else if (face != null) {
+                    face.present(0, outW, outH, isCancelled)
+                } else {
+                    up?.present(isCancelled)
+                }
                 eglCore.setPresentationTime(ptsUs)
                 eglCore.swapBuffers()
                 framesWritten++
@@ -292,7 +324,7 @@ class VideoInterpolator(
                     val rate = framesWritten / elapsed
                     val totalFrames = durationUs / frameIntervalUs
                     val eta = if (rate > 0 && durationUs > 0) ((totalFrames - framesWritten) / rate).roundToLong().coerceAtLeast(0) else -1
-                    onProgress(InterpolationProgress(fraction, framesWritten, rate, eta, Stage.PROCESSING, backend, upscaleBackend = upscaleBackend))
+                    onProgress(InterpolationProgress(fraction, framesWritten, rate, eta, Stage.PROCESSING, backend, upscaleBackend = upscaleBackend, faceBackend = faceBackend))
                 }
             }
 
@@ -399,6 +431,7 @@ class VideoInterpolator(
                 hadAudio = audioFormat != null,
                 backend = backend,
                 upscaleBackend = upscaleBackend,
+                faceBackend = faceBackend,
                 requestedWidth = reqW,
                 requestedHeight = reqH,
             )
@@ -410,11 +443,13 @@ class VideoInterpolator(
             runCatching { muxer?.release() }
             runCatching { renderer?.release() }
             runCatching { upscaler?.release() }
+            runCatching { faceEnhancer?.release() }
             runCatching { decoderSurface?.release() }
             runCatching { surfaceTexture?.release() }
             runCatching { egl?.release() }
             runCatching { ai?.close() }
             runCatching { upNet?.close() }
+            runCatching { faceNet?.close() }
             runCatching { encoderSurface?.release() }
             runCatching { extractor.release() }
             runCatching { audioExtractor?.release() }
