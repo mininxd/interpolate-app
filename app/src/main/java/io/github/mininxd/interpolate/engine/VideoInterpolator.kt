@@ -737,15 +737,14 @@ class VideoInterpolator(
                 }
             }
             // 2. Full size, configured at the highest rate the encoder supports for that size.
+            //    Probed with a descending ladder of common rates: the dedicated frame-rate-range
+            //    getters differ between SDK stubs, areSizeAndRateSupported does not.
+            val ladder = listOf(fps, 120, 90, 60, 50, 48, 30, 25, 24, 20, 15, 10, 5, 2, 1)
+                .filter { it in 1 until fps }.distinct().sortedDescending()
             for ((name, caps) in candidates) {
                 val (w, h) = aligned(caps, 1.0)
                 if (w < 64 || h < 64 || !caps.isSizeSupported(w, h)) continue
-                val ranges = runCatching { caps.getSupportedFrameRatesFor(w, h) }.getOrNull()
-                if (ranges.isNullOrEmpty()) continue
-                for (range in ranges) {
-                    val lo = kotlin.math.ceil(range.lower).toInt().coerceAtLeast(1)
-                    val hi = kotlin.math.floor(range.upper).toInt().coerceAtLeast(lo)
-                    val cfg = fps.coerceIn(lo, hi)
+                for (cfg in ladder) {
                     if (runCatching { caps.areSizeAndRateSupported(w, h, cfg.toDouble()) }.getOrDefault(false)) {
                         return EncoderChoice(name, w, h, cfg)
                     }
