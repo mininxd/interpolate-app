@@ -279,7 +279,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 - Face enhancement is even slower (one 431 MB GFPGAN restoration per output frame), detects faces with ML Kit, enhances only the largest face, and uses a simplified eye-landmark crop instead of a full landmark similarity warp, so quality varies and profile or partly hidden faces are skipped.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
-- If the device encoder cannot handle the source resolution at the chosen frame rate, the output is downscaled to the largest size it supports, and the app tells you before and after the job.
+- The output always keeps the source resolution (times the upscale factor). When no encoder can sustain that size at the chosen frame rate, the encoder is configured at the highest rate it supports for the size and the frame timing comes from the per-frame timestamps, so the file keeps both its resolution and its frame rate — encoding just takes longer. The output is downscaled only when the size itself is beyond every encoder on the device, and the app tells you before and after the job when that happens.
 - Audio encoder-priming samples with negative timestamps (common in AAC files) are dropped, since MP4 muxing does not accept them; they are silent.
 - Sources that are already at or above the chosen frame rate are resampled to exactly that rate (frames are dropped, not interpolated).
 

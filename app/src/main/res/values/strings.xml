@@ -103,7 +103,7 @@
     <string name="backend_last">Last run on this device: %1$s</string>
     <string name="fps_title">Output frame rate</string>
     <string name="fps_option">%d fps</string>
-    <string name="fps_downscale_preview">Your encoder can\'t keep this resolution at %3$d fps, so the output will be scaled down to %1$d×%2$d.</string>
+    <string name="fps_downscale_preview">No encoder on this device supports this resolution at all, so the output will be scaled down to %1$d×%2$d.</string>
     <string name="codec_title">Encoder</string>
     <string name="codec_avc">H.264</string>
     <string name="codec_hevc">HEVC</string>
@@ -123,7 +123,7 @@
     <string name="done_title">Your %d fps video is ready</string>
     <string name="done_body">Saved to Movies/Interpolate</string>
     <string name="done_meta">Saved to Movies/Interpolate · %1$d×%2$d · %3$d fps</string>
-    <string name="done_downscaled">Output was scaled down to %1$d×%2$d so the encoder can keep %3$d fps.</string>
+    <string name="done_downscaled">Output was scaled down to %1$d×%2$d because no encoder on this device supports the full resolution.</string>
     <string name="open">Open</string>
     <string name="share">Share</string>
     <string name="again">Start over</string>

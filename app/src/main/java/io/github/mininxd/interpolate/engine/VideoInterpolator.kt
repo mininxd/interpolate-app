@@ -47,6 +47,14 @@ object TargetFps {
 
 data class EncoderPlan(val mime: String, val width: Int, val height: Int)
 
+/**
+ * An encoder that can take the job, the output size it will use, and the frame rate to write
+ * into its format. [configFps] can be lower than the target frame rate: frame timing comes
+ * from the per-frame presentation timestamps, not from KEY_FRAME_RATE, so the output keeps
+ * both its resolution and its frame rate — the encoder just works through the frames slower.
+ */
+internal data class EncoderChoice(val name: String, val width: Int, val height: Int, val configFps: Int)
+
 data class InterpolationOptions(
     val mode: InterpolationMode = InterpolationMode.DEFAULT,
     val codec: OutputCodec = OutputCodec.AVC,
@@ -96,7 +104,7 @@ data class InterpolationResult(
     val requestedWidth: Int = sourceWidth,
     val requestedHeight: Int = sourceHeight,
 ) {
-    /** True when the encoder had to shrink the frame to keep the requested frame rate. */
+    /** True when no encoder supports the requested size at all and the frame had to shrink. */
     val downscaled: Boolean
         get() = width < requestedWidth * 0.95 || height < requestedHeight * 0.95
 }
@@ -226,17 +234,21 @@ class VideoInterpolator(
                 ?.let { options.codec.mime to it }
                 ?: pickEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, reqW, reqH, fps)
                     ?.let { MediaFormat.MIMETYPE_VIDEO_AVC to it }
-                ?: throw IllegalStateException("No encoder can handle this resolution at $fps fps")
+                ?: throw IllegalStateException("No encoder can handle this resolution")
             val outMime = picked.first
-            val (encoderName, outSize) = picked.second
-            val (outW, outH) = outSize
+            val choice = picked.second
+            val encoderName = choice.name
+            val outW = choice.width
+            val outH = choice.height
             val enc = MediaCodec.createByCodecName(encoderName)
             encoder = enc
             val bitrate = chooseBitrate(enc.codecInfo, outMime, outW, outH, fps)
             val outFormat = MediaFormat.createVideoFormat(outMime, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                // The rate the encoder is configured for can be below the target: the output
+                // timestamps are set per frame, so the file still runs at the target rate.
+                setInteger(MediaFormat.KEY_FRAME_RATE, choice.configFps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
             enc.configure(outFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -680,34 +692,71 @@ class VideoInterpolator(
         fun planOutput(codec: OutputCodec, width: Int, height: Int, fps: Int, upscale: UpscaleFactor = UpscaleFactor.OFF): EncoderPlan? {
             val width = width * upscale.factor
             val height = height * upscale.factor
-            pickEncoder(codec.mime, width, height, fps)?.let { (_, size) ->
-                return EncoderPlan(codec.mime, size.first, size.second)
+            pickEncoder(codec.mime, width, height, fps)?.let { choice ->
+                return EncoderPlan(codec.mime, choice.width, choice.height)
             }
             if (codec != OutputCodec.AVC) {
-                pickEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, width, height, fps)?.let { (_, size) ->
-                    return EncoderPlan(MediaFormat.MIMETYPE_VIDEO_AVC, size.first, size.second)
+                pickEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, width, height, fps)?.let { choice ->
+                    return EncoderPlan(MediaFormat.MIMETYPE_VIDEO_AVC, choice.width, choice.height)
                 }
             }
             return null
         }
 
         /**
-         * Finds an encoder (hardware first) and the largest size ≤ source it supports at [fps].
+         * Finds an encoder (hardware first) for the requested size, keeping the resolution
+         * whenever any encoder supports the size at all:
+         *
+         * 1. an encoder that supports the size at the target frame rate;
+         * 2. otherwise an encoder that supports the size at a lower rate — it is configured
+         *    with the highest rate it supports for that size, and because frame timing comes
+         *    from the per-frame presentation timestamps, the output still has the requested
+         *    resolution AND frame rate (encoding simply takes longer);
+         * 3. only when the size itself is beyond every encoder, the largest smaller size an
+         *    encoder supports at the target rate (the pre-1.3 behaviour).
          */
-        internal fun pickEncoder(mime: String, width: Int, height: Int, fps: Int): Pair<String, Pair<Int, Int>>? {
+        internal fun pickEncoder(mime: String, width: Int, height: Int, fps: Int): EncoderChoice? {
             val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
                 .filter { info -> info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } }
                 .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
-            for (info in candidates) {
-                val caps = runCatching { info.getCapabilitiesForType(mime).videoCapabilities }.getOrNull() ?: continue
+                .mapNotNull { info ->
+                    runCatching { info.getCapabilitiesForType(mime).videoCapabilities }
+                        .getOrNull()?.let { info.name to it }
+                }
+            fun aligned(caps: MediaCodecInfo.VideoCapabilities, scale: Double): Pair<Int, Int> =
+                align((width * scale).roundToInt(), caps.widthAlignment.coerceAtLeast(2)) to
+                    align((height * scale).roundToInt(), caps.heightAlignment.coerceAtLeast(2))
+
+            // 1. Full size at the full target rate.
+            for ((name, caps) in candidates) {
+                val (w, h) = aligned(caps, 1.0)
+                if (w >= 64 && h >= 64 && caps.isSizeSupported(w, h) &&
+                    runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(true)
+                ) {
+                    return EncoderChoice(name, w, h, fps)
+                }
+            }
+            // 2. Full size, configured at the highest rate the encoder supports for that size.
+            for ((name, caps) in candidates) {
+                val (w, h) = aligned(caps, 1.0)
+                if (w < 64 || h < 64 || !caps.isSizeSupported(w, h)) continue
+                val rates = runCatching { caps.getFrameRatesFor(w, h) }.getOrNull() ?: continue
+                val lo = kotlin.math.ceil(rates.lower).toInt().coerceAtLeast(1)
+                val hi = kotlin.math.floor(rates.upper).toInt().coerceAtLeast(lo)
+                val cfg = fps.coerceIn(lo, hi)
+                if (runCatching { caps.areSizeAndRateSupported(w, h, cfg.toDouble()) }.getOrDefault(false)) {
+                    return EncoderChoice(name, w, h, cfg)
+                }
+            }
+            // 3. Last resort: shrink until some encoder takes the size at the target rate.
+            for ((name, caps) in candidates) {
                 var scale = 1.0
                 repeat(12) {
-                    val w = align((width * scale).roundToInt(), caps.widthAlignment.coerceAtLeast(2))
-                    val h = align((height * scale).roundToInt(), caps.heightAlignment.coerceAtLeast(2))
+                    val (w, h) = aligned(caps, scale)
                     if (w >= 64 && h >= 64 && caps.isSizeSupported(w, h) &&
                         runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(true)
                     ) {
-                        return info.name to (w to h)
+                        return EncoderChoice(name, w, h, fps)
                     }
                     scale *= 0.85
                 }

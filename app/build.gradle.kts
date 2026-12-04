@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.mininxd.interpolate"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
         resourceConfigurations += "en"
         ndk {
             // arm64 covers practically every NPU/GPU phone; x86_64 is for emulators.
