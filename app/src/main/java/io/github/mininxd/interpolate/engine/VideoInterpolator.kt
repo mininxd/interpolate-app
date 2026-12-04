@@ -713,7 +713,7 @@ class VideoInterpolator(
          *    from the per-frame presentation timestamps, the output still has the requested
          *    resolution AND frame rate (encoding simply takes longer);
          * 3. only when the size itself is beyond every encoder, the largest smaller size an
-         *    encoder supports at the target rate (the pre-1.3 behaviour).
+         *    encoder supports at the target rate (the old behaviour).
          */
         internal fun pickEncoder(mime: String, width: Int, height: Int, fps: Int): EncoderChoice? {
             val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
