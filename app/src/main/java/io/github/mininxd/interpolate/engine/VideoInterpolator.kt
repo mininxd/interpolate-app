@@ -740,12 +740,15 @@ class VideoInterpolator(
             for ((name, caps) in candidates) {
                 val (w, h) = aligned(caps, 1.0)
                 if (w < 64 || h < 64 || !caps.isSizeSupported(w, h)) continue
-                val rates = runCatching { caps.getFrameRatesFor(w, h) }.getOrNull() ?: continue
-                val lo = kotlin.math.ceil(rates.lower).toInt().coerceAtLeast(1)
-                val hi = kotlin.math.floor(rates.upper).toInt().coerceAtLeast(lo)
-                val cfg = fps.coerceIn(lo, hi)
-                if (runCatching { caps.areSizeAndRateSupported(w, h, cfg.toDouble()) }.getOrDefault(false)) {
-                    return EncoderChoice(name, w, h, cfg)
+                val ranges = runCatching { caps.getSupportedFrameRatesFor(w, h) }.getOrNull()
+                if (ranges.isNullOrEmpty()) continue
+                for (range in ranges) {
+                    val lo = kotlin.math.ceil(range.lower).toInt().coerceAtLeast(1)
+                    val hi = kotlin.math.floor(range.upper).toInt().coerceAtLeast(lo)
+                    val cfg = fps.coerceIn(lo, hi)
+                    if (runCatching { caps.areSizeAndRateSupported(w, h, cfg.toDouble()) }.getOrDefault(false)) {
+                        return EncoderChoice(name, w, h, cfg)
+                    }
                 }
             }
             // 3. Last resort: shrink until some encoder takes the size at the target rate.
