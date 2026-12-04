@@ -16,11 +16,13 @@ import android.util.Log
 import android.view.Surface
 import io.github.mininxd.interpolate.engine.ai.AiBackend
 import io.github.mininxd.interpolate.engine.ai.AiFaceEnhancer
+import io.github.mininxd.interpolate.engine.ai.AiFlowEstimator
 import io.github.mininxd.interpolate.engine.ai.AiInterpolator
 import io.github.mininxd.interpolate.engine.ai.AiUpscaler
 import io.github.mininxd.interpolate.engine.ai.FaceModel
 import io.github.mininxd.interpolate.engine.ai.ModelFile
 import io.github.mininxd.interpolate.engine.ai.ModelStore
+import io.github.mininxd.interpolate.engine.ai.StabModel
 import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
 import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import java.io.File
@@ -66,10 +68,12 @@ data class InterpolationOptions(
     val upscaleModel: UpscaleModel = UpscaleModel.DEFAULT,
     /** GFPGAN face enhancement pass on every output frame, after interpolation (Experimental). */
     val faceEnhance: Boolean = false,
+    /** Video stabilization: a motion-analysis pass first, then a per-frame warp at ingest (Experimental). */
+    val stabilize: StabilizeMethod = StabilizeMethod.OFF,
 )
 
 /** What the pipeline is doing right now. */
-enum class Stage { DOWNLOADING_MODEL, PREPARING_MODEL, PROCESSING }
+enum class Stage { DOWNLOADING_MODEL, PREPARING_MODEL, ANALYZING, PROCESSING }
 
 data class InterpolationProgress(
     val fraction: Float,
@@ -85,6 +89,8 @@ data class InterpolationProgress(
     val upscaleBackend: AiBackend? = null,
     /** Accelerator running the face enhancer, when face enhancement is on. */
     val faceBackend: AiBackend? = null,
+    /** Accelerator running the stabilization flow network, when AI stabilization is on. */
+    val stabBackend: AiBackend? = null,
 )
 
 data class InterpolationResult(
@@ -100,6 +106,7 @@ data class InterpolationResult(
     val backend: AiBackend? = null,
     val upscaleBackend: AiBackend? = null,
     val faceBackend: AiBackend? = null,
+    val stabBackend: AiBackend? = null,
     /** Size asked for: the source size times the upscale factor. */
     val requestedWidth: Int = sourceWidth,
     val requestedHeight: Int = sourceHeight,
@@ -116,6 +123,10 @@ data class InterpolationResult(
  * encoder input Surface -> MediaMuxer, with the original audio track copied sample-by-sample.
  * AI modes additionally read each frame back at network resolution and run the model through
  * LiteRT (NPU, then GPU, then CPU).
+ *
+ * With stabilization on, a separate analysis pass runs first (see [StabilizationAnalyzer]): the
+ * input is decoded again, the camera path is estimated and smoothed, and every frame is then
+ * warped by its correction at ingest time, before any of the passes above see it.
  *
  * Output timestamps are a constant `1/targetFps` grid laid over the source presentation times,
  * so variable-frame-rate input comes out as constant frame rate.
@@ -144,6 +155,7 @@ class VideoInterpolator(
         var upscaler: Upscaler? = null
         var faceNet: AiFaceEnhancer? = null
         var faceEnhancer: FaceEnhancer? = null
+        var flowNet: AiFlowEstimator? = null
         val callbackThread = HandlerThread("interpolate-frames").apply { start() }
         var success = false
         try {
@@ -166,7 +178,9 @@ class VideoInterpolator(
             // Without interpolation the frames are passed through, so no motion or AI work is needed.
             val mode = if (keepTiming) InterpolationMode.DUPLICATE else options.mode
             val upscale = options.upscale
-            if (keepTiming && upscale == UpscaleFactor.OFF) throw IllegalArgumentException("Pick a frame rate or an upscale factor")
+            if (keepTiming && upscale == UpscaleFactor.OFF && options.stabilize == StabilizeMethod.OFF) {
+                throw IllegalArgumentException("Pick a frame rate, an upscale factor or stabilization")
+            }
             val reqW = srcW * upscale.factor
             val reqH = srcH * upscale.factor
 
@@ -191,7 +205,8 @@ class VideoInterpolator(
             val model = mode.model
             val upModel = options.upscaleModel.takeIf { upscale != UpscaleFactor.OFF }
             val faceModel = FaceModel.DEFAULT.takeIf { options.faceEnhance }
-            checkMemory(listOfNotNull(model, upModel, faceModel))
+            val stabModel = StabModel.DEFAULT.takeIf { options.stabilize == StabilizeMethod.AI }
+            checkMemory(listOfNotNull(model, upModel, faceModel, stabModel))
             if (model != null) {
                 val file = ModelStore.ensure(
                     context, model,
@@ -228,6 +243,33 @@ class VideoInterpolator(
                 }
             }
             val faceBackend = faceNet?.backend
+            if (stabModel != null) {
+                val file = ModelStore.ensure(
+                    context, stabModel,
+                    onProgress = { f -> onProgress(InterpolationProgress(f, 0, 0f, -1, Stage.DOWNLOADING_MODEL, backend, stabModel.displayName, upscaleBackend, faceBackend)) },
+                    isCancelled = isCancelled,
+                )
+                if (isCancelled()) throw CancellationException("Cancelled")
+                flowNet = AiFlowEstimator.create(context, stabModel, file) { b ->
+                    onProgress(InterpolationProgress(0f, 0, 0f, -1, Stage.PREPARING_MODEL, backend, stabModel.displayName, upscaleBackend, faceBackend, stabBackend = b))
+                }
+            }
+            val stabBackend = flowNet?.backend
+
+            // ---- Stabilization analysis (pass 1: decode again, smooth the camera path) ----
+            val warps: List<FloatArray>? = if (options.stabilize != StabilizeMethod.OFF) {
+                StabilizationAnalyzer(context, input, options.stabilize, flowNet, { f ->
+                    onProgress(
+                        InterpolationProgress(
+                            ANALYSIS_FRACTION * f, 0, 0f, -1, Stage.ANALYZING, backend,
+                            modelName = stabModel?.displayName,
+                            upscaleBackend = upscaleBackend, faceBackend = faceBackend, stabBackend = stabBackend,
+                        ),
+                    )
+                }, isCancelled).analyze(sourceFps ?: 30f)
+            } else {
+                null
+            }
 
             // ---- Encoder ----
             val picked = pickEncoder(options.codec.mime, reqW, reqH, fps)
@@ -266,16 +308,20 @@ class VideoInterpolator(
             // With upscaling or face enhancement, frames are composed at source size into an
             // offscreen buffer first (face enhancement first in the chain, then upscaling).
             val gl = if (up != null || face != null) {
-                FrameRenderer(srcW, srcH, srcW, srcH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
+                FrameRenderer(srcW, srcH, srcW, srcH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0, stabilize = warps != null)
                     .also { it.outputFbo = face?.base?.fbo ?: up!!.base.fbo }
             } else {
-                FrameRenderer(srcW, srcH, outW, outH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0)
+                FrameRenderer(srcW, srcH, outW, outH, mode, options.highQuality, ai?.width ?: 0, ai?.height ?: 0, stabilize = warps != null)
             }
             renderer = gl
             val driver = ai?.let { AiDriver(mode, options.highQuality, it, gl) }
+            var srcFrameIndex = 0
             fun ingest(matrix: FloatArray) {
+                // The analysis pass counted the same accepted frames in the same order.
+                if (warps != null) gl.setStabCorrection(warps[minOf(srcFrameIndex, warps.lastIndex)])
                 gl.ingest(matrix)
                 driver?.push(gl.readAiInput())
+                srcFrameIndex++
             }
             val waiter = FrameWaiter()
             val st = SurfaceTexture(gl.oesTexture)
@@ -332,11 +378,13 @@ class VideoInterpolator(
                 if (now - lastReport > 250) {
                     lastReport = now
                     val elapsed = (now - startClock).coerceAtLeast(1) / 1000f
-                    val fraction = if (durationUs > 0) ((ptsUs - firstPts).toFloat() / durationUs).coerceIn(0f, 1f) else 0f
+                    val rawFraction = if (durationUs > 0) ((ptsUs - firstPts).toFloat() / durationUs).coerceIn(0f, 1f) else 0f
+                    // With stabilization, the analysis pass already reported the first slice.
+                    val fraction = if (warps != null) ANALYSIS_FRACTION + (1f - ANALYSIS_FRACTION) * rawFraction else rawFraction
                     val rate = framesWritten / elapsed
                     val totalFrames = durationUs / frameIntervalUs
                     val eta = if (rate > 0 && durationUs > 0) ((totalFrames - framesWritten) / rate).roundToLong().coerceAtLeast(0) else -1
-                    onProgress(InterpolationProgress(fraction, framesWritten, rate, eta, Stage.PROCESSING, backend, upscaleBackend = upscaleBackend, faceBackend = faceBackend))
+                    onProgress(InterpolationProgress(fraction, framesWritten, rate, eta, Stage.PROCESSING, backend, upscaleBackend = upscaleBackend, faceBackend = faceBackend, stabBackend = stabBackend))
                 }
             }
 
@@ -444,6 +492,7 @@ class VideoInterpolator(
                 backend = backend,
                 upscaleBackend = upscaleBackend,
                 faceBackend = faceBackend,
+                stabBackend = stabBackend,
                 requestedWidth = reqW,
                 requestedHeight = reqH,
             )
@@ -462,6 +511,7 @@ class VideoInterpolator(
             runCatching { ai?.close() }
             runCatching { upNet?.close() }
             runCatching { faceNet?.close() }
+            runCatching { flowNet?.close() }
             runCatching { encoderSurface?.release() }
             runCatching { extractor.release() }
             runCatching { audioExtractor?.release() }
@@ -678,6 +728,9 @@ class VideoInterpolator(
 
     companion object {
         private const val TAG = "VideoInterpolator"
+
+        /** Share of the reported progress the stabilization analysis pass occupies. */
+        private const val ANALYSIS_FRACTION = 0.25f
 
         /** Returns true if any encoder exists for [mime]. */
         fun hasEncoder(mime: String): Boolean =

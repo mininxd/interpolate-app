@@ -5,7 +5,7 @@
 **Turn any video into buttery-smooth 60, 90 or 120 fps — and optionally upscale it 2× or 4× — entirely on your phone, with GPU shaders or AI on the NPU.**
 
 [![Build](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml/badge.svg)](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-1.2-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
+[![Version](https://img.shields.io/badge/version-1.3-7C4DFF)](https://github.com/mininxd/interpolate-app/releases)
 [![minSdk](https://img.shields.io/badge/minSdk-29%20(Android%2010)-3DDC84?logo=android&logoColor=white)](#requirements)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
@@ -20,6 +20,7 @@
 - **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
 - **Optional upscaling (Experimental)** — Off / 2× / 4× after interpolation, or upscale-only at the original frame rate. Four models to pick from (Real-ESRGAN and RealCUGAN-Pro), downloaded on first use. See [Upscaling](#-upscaling-experimental).
 - **Optional GFPGAN face enhancement (Experimental)** — restores the largest detected face in every output frame. One-time 431 MB download, very slow. See [Face enhancement](#-face-enhancement-experimental).
+- **Optional video stabilization (Experimental)** — a two-pass camera-shake remover: GPU block matching or a SpyNet optical-flow network (AI) measures the camera path, the path is smoothed, and every frame is warped back onto it with a 10% centre crop. Works on its own at the original frame rate or combined with interpolation and upscaling. See [Video stabilization](#-video-stabilization-experimental).
 - **In-app updates** — *Check for updates* in the ⋮ menu reads the latest GitHub release, shows its notes, downloads the APK inside the app, verifies it against the release's `SHA256SUMS.txt` and hands it to the Android installer. Optional automatic check on launch.
 - **Tweak and re-run** — after a job finishes, changing any setting (frame rate, mode, quality, codec or upscale) clears the result card and brings back the *Interpolate to N fps* / *Upscale N×* button for the same video. The saved file stays in `Movies/Interpolate`.
 - **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
@@ -92,6 +93,20 @@ The model is the fp16 LiteRT export from [litert-community/GFPGAN-v1.4-LiteRT](h
 
 **It is slow.** On the Android emulator's CPU, `realesr-general-x4v3` takes about 0.7 s per tile, so a 320×180 clip needs about 5 s per frame and a 720p frame roughly a minute. A supported NPU is far faster. Start with a few seconds of video. The encoder also limits the output size, and the limit is lower at high frame rates: the app shows the final size before you start and explains when the encoder caps it (a lower frame rate or **Original** allows a bigger size).
 
+## 🎥 Video stabilization (Experimental)
+
+An optional **Stabilize** section sits below Face Enhance, with three choices: **Off**, **GPU** and **AI**. Stabilization is a **two-pass** process:
+
+1. **Analysis pass.** The video is decoded a second time, before the encoder is even set up, and the global camera motion between consecutive frames is estimated — translation, rotation and scale, fitted robustly from the motion field (median + least squares with one outlier-rejection round). The per-frame motions are accumulated into a camera trajectory, which is smoothed with a centred Gaussian average over about one second.
+2. **Warp pass.** The normal pipeline then runs unchanged, except that each decoded frame is first warped by its correction — the difference between the smoothed and the original trajectory — as it is ingested. The output samples the source with a zoom of about 1/0.9 plus the correction, so the visible frame is the centre 90% of the source and the warped edges never show.
+
+The two methods differ only in how the motion field is measured:
+
+- **GPU** reuses the interpolation Block Matching machinery at 1/8 resolution (luma downscale, ±5-texel search, reliability-weighted smoothing) and reads the low-res motion field back for the fit. No download, no extra memory.
+- **AI** runs a [SpyNet](https://github.com/sniklaus/pytorch-spynet) optical-flow network at 320×256 through LiteRT with the usual **NPU → GPU → GPU + CPU → CPU** fallback, and samples the dense flow field for the same robust fit. The model is downloaded once on first use and checked against a pinned SHA-256; its exact file is pinned in `ai/StabModel.kt`. SpyNet weights are research weights; see the license note there.
+
+Stabilization combines with everything else: pick **Original** as the frame rate with no upscale for a stabilization-only job, or turn it on alongside interpolation and upscaling. Audio, timestamps and resolution behaviour are unchanged. The analysis pass decodes the whole video once extra, so stabilized jobs take noticeably longer, and the 10% crop is always applied while stabilization is on — moving subjects that dominate the frame can also pull the fit, since the estimate is a single global motion per frame pair.
+
 ## 🔄 Updates
 
 **⋮ → Check for updates** queries `https://api.github.com/repos/mininxd/interpolate-app/releases/latest` and compares the release tag with the installed version. When a newer release exists, the app shows its notes and, on request, downloads the APK into its cache with a progress bar, verifies it against the release's `SHA256SUMS.txt` (a release without it, or a mismatching file, is rejected) and starts an Android `PackageInstaller` session. Android asks you to confirm; the first time it also asks you to allow *Install unknown apps* for Interpolate. No browser is involved. **⋮ → Check for updates automatically** (on by default) does a quiet check at most once a day on launch and only speaks up when there is an update.
@@ -121,9 +136,12 @@ flowchart TB
     VI --> AI[AiInterpolator<br/>RIFE / FILM on LiteRT]
     VI --> UP[Upscaler + AiUpscaler<br/>SR tiles on LiteRT]
     VI --> FE[FaceEnhancer + AiFaceEnhancer<br/>GFPGAN largest face on LiteRT]
+    VI --> ST[StabilizationAnalyzer<br/>pass 1: camera path → per-frame warps]
+    ST --> AF[AiFlowEstimator<br/>SpyNet flow on LiteRT, AI method only]
     AI --> MS[ModelStore<br/>download + SHA-256]
     UP --> MS
     FE --> MS
+    AF --> MS
     VI --> OS[OutputStore<br/>MediaStore Movies/Interpolate]
     W -->|progress / result| VM
     VM --> UPD[Updater<br/>GitHub Releases → verified APK → PackageInstaller]
@@ -138,6 +156,8 @@ flowchart LR
     B -->|video samples| C[MediaCodec decoder<br/>hardware]
     B -->|audio samples| M
     C -->|Surface| D[SurfaceTexture<br/>OES texture]
+    D -->|stabilize on| WP[Warp by correction<br/>affine + centre 90% crop]
+    WP --> E
     D --> E[RGBA frame ring<br/>prev / next + PTS]
     E --> F[Motion / flow / phase passes<br/>or AI network on LiteRT]
     F --> I[Composite shader<br/>frame at time t]
@@ -165,12 +185,14 @@ The shader modes use only OpenGL ES 2.0 and stock Android media APIs, so they ar
 
 When **Upscale** is on, the composited frame is drawn into an offscreen buffer instead of the encoder surface, then tiled through the selected super-resolution network and drawn into the encoder surface at 2× or 4× (see [Upscaling](#-upscaling-experimental)). When **Face Enhance** is on, the composited frame first goes through the GFPGAN pass (see [Face enhancement](#-face-enhancement-experimental)) and only then to the upscaler or the encoder. With **Original** as the frame rate, interpolation is skipped and every decoded frame keeps its own timestamp.
 
+When **Stabilize** is on, an analysis pass runs before all of this (see [Video stabilization](#-video-stabilization-experimental)): the input is decoded again on a private EGL context, the camera trajectory is estimated and smoothed, and each frame of the main pass is warped by its correction matrix as it is copied into the frame ring — so interpolation, face enhancement and upscaling all see already-stabilized frames.
+
 **AI modes** add one step: each decoded frame is also box-filtered to the network size and read back once (`glReadPixels`). LiteRT runs on its own thread so its GPU or NPU work never disturbs the encoder's EGL context. The network output is uploaded as a texture and composited at full resolution with the Block Matching detail layer.
 
 ## 📥 Download
 
 - **Releases:** grab the APK from the [Releases page](https://github.com/mininxd/interpolate-app/releases) (published automatically for every `v*` tag).
-- **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.2-release`** artifact (a zip containing the APK and its SHA-256).
+- **Latest build:** open the [Actions tab](https://github.com/mininxd/interpolate-app/actions/workflows/build.yml), pick the newest green run and download the **`Interpolate-v1.3-release`** artifact (a zip containing the APK and its SHA-256).
 
 Install the APK on your device (allow installs from your browser/file manager when asked). After that, the app can update itself from **⋮ → Check for updates**.
 
@@ -202,7 +224,7 @@ git clone https://github.com/mininxd/interpolate-app.git
 cd interpolate-app
 # JDK 17 and the Android SDK are required (ANDROID_HOME or local.properties: sdk.dir=...)
 ./gradlew assembleRelease
-# -> app/build/outputs/apk/release/Interpolate-v1.2-release.apk
+# -> app/build/outputs/apk/release/Interpolate-v1.3-release.apk
 ```
 
 Debug build (installs side by side with the release as `io.github.mininxd.interpolate.debug`):
@@ -214,7 +236,7 @@ Debug build (installs side by side with the release as `io.github.mininxd.interp
 CI does exactly the same in [`.github/workflows/build.yml`](.github/workflows/build.yml): JDK 17 + Gradle wrapper → `assembleRelease` → artifact upload, plus a GitHub Release when a `v*` tag is pushed:
 
 ```bash
-git tag v1.2 && git push origin v1.2
+git tag v1.3 && git push origin v1.3
 ```
 
 ## 🧰 Tech stack
@@ -245,13 +267,16 @@ app/src/main/java/io/github/mininxd/interpolate/
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
 │   ├── Upscaler.kt            # tile-based super-resolution pass into the encoder surface (per-model tile/scale, two-pass when the requested factor exceeds the model's native scale)
 │   ├── FaceEnhancer.kt        # GFPGAN pass: ML Kit largest face, eye-landmark crop, restore, feathered paste-back
+│   ├── Stabilizer.kt          # stabilization: analysis pass (GPU block matching or SpyNet flow), robust affine fit, trajectory smoothing, per-frame warp matrices
 │   ├── ai/AiModel.kt          # interpolation model URLs, SHA-256, input sizes, licenses
 │   ├── ai/UpscaleModel.kt     # super-resolution models (per-model tile/scale) and the Off / 2× / 4× factor
 │   ├── ai/FaceModel.kt        # face restoration model (GFPGAN) URL, SHA-256, license
+│   ├── ai/StabModel.kt        # stabilization flow model (SpyNet) URL, SHA-256, license
 │   ├── ai/ModelStore.kt       # one-time download + checksum (zip assets too)
 │   ├── ai/AiInterpolator.kt   # LiteRT CompiledModel with NPU → GPU → CPU fallback
 │   ├── ai/AiUpscaler.kt       # same fallback for the upscaling tile network
 │   ├── ai/AiFaceEnhancer.kt   # same fallback for the face restoration network
+│   ├── ai/AiFlowEstimator.kt  # same fallback for the SpyNet flow network (two inputs, one flow field)
 │   ├── EglCore.kt / GlUtil.kt # EGL + GL helpers
 │   ├── VideoProbe.kt          # metadata & thumbnail
 │   └── OutputStore.kt         # MediaStore publishing (Movies/Interpolate)
@@ -277,6 +302,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 - The APK is larger than a shader-only app (about 17 MB) because it ships LiteRT and the NPU runtimes; the AI models themselves are downloaded only when used.
 - Upscaling is very slow without a supported NPU (seconds to minutes per frame) and heats the phone; running it together with an AI interpolation mode needs memory for both models (the app checks before starting). The emulator has no usable GPU for these models, so they run on its CPU there.
 - Face enhancement is even slower (one 431 MB GFPGAN restoration per output frame), detects faces with ML Kit, enhances only the largest face, and uses a simplified eye-landmark crop instead of a full landmark similarity warp, so quality varies and profile or partly hidden faces are skipped.
+- Stabilization decodes the whole video a second time for its analysis pass, always crops to the centre 90% while it is on, and fits a single global camera motion per frame pair — a large moving subject can bias the fit, and rolling-shutter wobble within a frame is not corrected. The AI (SpyNet) method is experimental and depends on the converted model pinned in `StabModel.kt`.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
 - The output always keeps the source resolution (times the upscale factor). When no encoder can sustain that size at the chosen frame rate, the encoder is configured at the highest rate it supports for the size and the frame timing comes from the per-frame timestamps, so the file keeps both its resolution and its frame rate — encoding just takes longer. The output is downscaled only when the size itself is beyond every encoder on the device, and the app tells you before and after the job when that happens.

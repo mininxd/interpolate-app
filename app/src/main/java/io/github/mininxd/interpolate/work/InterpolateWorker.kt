@@ -19,6 +19,7 @@ import io.github.mininxd.interpolate.R
 import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.StabilizeMethod
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.OutputStore
 import io.github.mininxd.interpolate.engine.Stage
@@ -36,6 +37,11 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
     /** Frame rate shown in the notification (the source rate when only upscaling). */
     private var targetFps = inputData.getInt(KEY_DISPLAY_FPS, inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT))
     private val upscaleOnly = inputData.getInt(KEY_TARGET_FPS, TargetFps.DEFAULT) == TargetFps.ORIGINAL
+    /** Original frame rate, no upscale, stabilization on: a stabilization-only job. */
+    private val stabilizeOnly = upscaleOnly &&
+        inputData.getString(KEY_UPSCALE) == UpscaleFactor.OFF.name &&
+        (inputData.getString(KEY_STABILIZE) == StabilizeMethod.GPU.name ||
+            inputData.getString(KEY_STABILIZE) == StabilizeMethod.AI.name)
     private var stage = Stage.PROCESSING
     private var backendLabel: String? = null
 
@@ -53,6 +59,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
             upscaleModel = runCatching { UpscaleModel.valueOf(inputData.getString(KEY_UPSCALE_MODEL)!!) }
                 .getOrDefault(UpscaleModel.DEFAULT),
             faceEnhance = inputData.getBoolean(KEY_FACE_ENHANCE, false),
+            stabilize = runCatching { StabilizeMethod.valueOf(inputData.getString(KEY_STABILIZE)!!) }
+                .getOrDefault(StabilizeMethod.OFF),
         )
 
         runCatching { setForeground(foregroundInfo(0, indeterminate = true)) }
@@ -76,6 +84,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                                 KEY_BACKEND to p.backend?.label,
                                 KEY_UPSCALE_BACKEND to p.upscaleBackend?.label,
                                 KEY_FACE_BACKEND to p.faceBackend?.label,
+                                KEY_STAB_BACKEND to p.stabBackend?.label,
                                 KEY_MODEL_NAME to p.modelName,
                             ),
                         )
@@ -110,6 +119,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                     KEY_UPSCALE_BACKEND to result.upscaleBackend?.label,
                     KEY_FACE_ENHANCE to options.faceEnhance,
                     KEY_FACE_BACKEND to result.faceBackend?.label,
+                    KEY_STABILIZE to options.stabilize.name,
+                    KEY_STAB_BACKEND to result.stabBackend?.label,
                 ),
             )
         } catch (e: CancellationException) {
@@ -127,14 +138,18 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         val notification: Notification = NotificationCompat.Builder(applicationContext, InterpolateApp.CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(
-                if (upscaleOnly) applicationContext.getString(R.string.notif_title_upscale)
-                else applicationContext.getString(R.string.notif_title, targetFps),
+                when {
+                    stabilizeOnly -> applicationContext.getString(R.string.notif_title_stabilize)
+                    upscaleOnly -> applicationContext.getString(R.string.notif_title_upscale)
+                    else -> applicationContext.getString(R.string.notif_title, targetFps)
+                },
             )
             .setContentText(
                 when {
                     indeterminate -> applicationContext.getString(R.string.queued)
                     stage == Stage.DOWNLOADING_MODEL -> applicationContext.getString(R.string.notif_downloading, percent)
                     stage == Stage.PREPARING_MODEL -> applicationContext.getString(R.string.preparing_backend, backendLabel ?: "")
+                    stage == Stage.ANALYZING -> applicationContext.getString(R.string.analyzing_title)
                     backendLabel != null -> applicationContext.getString(R.string.notif_progress_ai, percent, targetFps, backendLabel)
                     else -> applicationContext.getString(R.string.notif_progress, percent, targetFps)
                 },
@@ -167,6 +182,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_UPSCALE_BACKEND = "upscale_backend"
         const val KEY_FACE_ENHANCE = "face_enhance"
         const val KEY_FACE_BACKEND = "face_backend"
+        const val KEY_STABILIZE = "stabilize"
+        const val KEY_STAB_BACKEND = "stab_backend"
         const val KEY_MODEL_NAME = "model_name"
         const val KEY_PROGRESS = "progress"
         const val KEY_RENDER_FPS = "render_fps"
@@ -196,6 +213,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                         KEY_UPSCALE to options.upscale.name,
                         KEY_UPSCALE_MODEL to options.upscaleModel.name,
                         KEY_FACE_ENHANCE to options.faceEnhance,
+                        KEY_STABILIZE to options.stabilize.name,
                         KEY_DISPLAY_FPS to displayFps,
                     ),
                 )

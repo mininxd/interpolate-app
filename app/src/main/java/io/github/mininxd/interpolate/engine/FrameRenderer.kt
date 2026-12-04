@@ -20,6 +20,8 @@ internal enum class AiLayer { PREV, NEXT, AI }
  * @param highQuality Block Matching only: bidirectional 1/4 refinement
  * @param aiWidth   network input width for AI modes (0 otherwise)
  * @param aiHeight  network input height for AI modes (0 otherwise)
+ * @param stabilize when true, [ingest] first warps the decoder frame by the correction set
+ *                  with [setStabCorrection] into a same-size buffer, which then feeds the ring
  */
 internal class FrameRenderer(
     private val srcWidth: Int,
@@ -30,6 +32,7 @@ internal class FrameRenderer(
     private val highQuality: Boolean = false,
     private val aiWidth: Int = 0,
     private val aiHeight: Int = 0,
+    private val stabilize: Boolean = false,
 ) {
     val oesTexture: Int = GlUtil.oesTexture()
 
@@ -60,6 +63,7 @@ internal class FrameRenderer(
     private fun prog(fragment: String) = GlUtil.program(Shaders.VERTEX, fragment).also { programs += it }
 
     private val copyProgram = prog(Shaders.COPY_OES)
+    private val plainCopyProgram = if (stabilize) prog(Shaders.COPY_PLAIN) else 0
     private val compositeProgram = prog(Shaders.COMPOSITE)
     private val adaptiveProgram = if (usesAdaptive) prog(Shaders.COMPOSITE_ADAPTIVE) else 0
     private val obmcProgram = if (usesObmc) prog(Shaders.COMPOSITE_OBMC) else 0
@@ -93,6 +97,15 @@ internal class FrameRenderer(
 
     /** Ring of two full-res frames; [prev] and [next] index into it. */
     private val frames = pairOf(srcWidth, srcHeight)
+
+    // Stabilization: the decoder frame is warped into this same-size buffer before ingest.
+    private val stabBuffer = if (stabilize) target(srcWidth, srcHeight) else null
+    private var stabCorrection: FloatArray? = null
+
+    /** Sets the warp applied to the next ingested frame (a matrix from StabilizationMath). */
+    fun setStabCorrection(matrix: FloatArray) {
+        stabCorrection = matrix
+    }
 
     // Coarse block matching (Motion, Motion HQ, AI detail transfer).
     private val lumas = if (usesCoarseMotion) pairOf(lowWidth, lowHeight) else emptyArray()
@@ -175,10 +188,26 @@ internal class FrameRenderer(
 
     /** Copies the freshly latched SurfaceTexture image into the "next" slot and builds its per-frame data. */
     fun ingest(texMatrix: FloatArray) {
-        frames[next].bind()
-        GLES20.glUseProgram(copyProgram)
-        bindTexture(copyProgram, "uTex", 0, oesTexture, external = true)
-        draw(copyProgram, texMatrix)
+        val stab = stabBuffer
+        if (stab != null) {
+            // Warp first: the correction (stored-frame UV space) is composed over the decoder's
+            // own transform, correction ∘ texMatrix, and the result becomes the ingested frame.
+            val combined = FloatArray(16)
+            android.opengl.Matrix.multiplyMM(combined, 0, stabCorrection ?: GlUtil.IDENTITY, 0, texMatrix, 0)
+            stab.bind()
+            GLES20.glUseProgram(copyProgram)
+            bindTexture(copyProgram, "uTex", 0, oesTexture, external = true)
+            draw(copyProgram, combined)
+            frames[next].bind()
+            GLES20.glUseProgram(plainCopyProgram)
+            bindTexture(plainCopyProgram, "uTex", 0, stab.texture)
+            draw(plainCopyProgram)
+        } else {
+            frames[next].bind()
+            GLES20.glUseProgram(copyProgram)
+            bindTexture(copyProgram, "uTex", 0, oesTexture, external = true)
+            draw(copyProgram, texMatrix)
+        }
         if (usesCoarseMotion) {
             lumas[next].bind()
             GLES20.glUseProgram(lumaProgram)

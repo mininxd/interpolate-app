@@ -14,11 +14,13 @@ import androidx.work.WorkManager
 import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
+import io.github.mininxd.interpolate.engine.StabilizeMethod
 import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.ai.AiModel
 import io.github.mininxd.interpolate.engine.ai.FaceModel
 import io.github.mininxd.interpolate.engine.ai.ModelStore
+import io.github.mininxd.interpolate.engine.ai.StabModel
 import io.github.mininxd.interpolate.engine.ai.UpscaleFactor
 import io.github.mininxd.interpolate.engine.ai.UpscaleModel
 import io.github.mininxd.interpolate.engine.VideoInfo
@@ -52,6 +54,8 @@ sealed interface JobState {
         val backend: String? = null,
         /** Accelerator running the upscaler, when upscaling. */
         val upscaleBackend: String? = null,
+        /** Accelerator running the stabilization flow network, when AI stabilization is on. */
+        val stabBackend: String? = null,
         /** Model being downloaded or loaded. */
         val modelName: String? = null,
     ) : JobState
@@ -71,6 +75,8 @@ sealed interface JobState {
         val upscaleBackend: String? = null,
         val faceEnhance: Boolean = false,
         val faceBackend: String? = null,
+        val stabilize: StabilizeMethod = StabilizeMethod.OFF,
+        val stabBackend: String? = null,
     ) : JobState {
         val downscaled: Boolean
             get() = width < sourceWidth * 0.95 || height < sourceHeight * 0.95
@@ -106,16 +112,22 @@ data class UiState(
     val upscaleModel: UpscaleModel = UpscaleModel.DEFAULT,
     /** GFPGAN face enhancement on every output frame (Experimental). */
     val faceEnhance: Boolean = false,
+    /** Video stabilization method (Experimental). */
+    val stabilize: StabilizeMethod = StabilizeMethod.OFF,
     val hevcAvailable: Boolean = false,
     /** Models already downloaded to the device. */
     val modelsReady: Set<AiModel> = emptySet(),
     val upscaleModelsReady: Set<UpscaleModel> = emptySet(),
     /** Whether the GFPGAN model is already downloaded to the device. */
     val faceModelReady: Boolean = false,
+    /** Whether the SpyNet stabilization model is already downloaded to the device. */
+    val stabModelReady: Boolean = false,
     /** Accelerator the upscaler used on its last run on this device. */
     val lastUpscaleBackend: String? = null,
     /** Accelerator the face enhancer used on its last run on this device. */
     val lastFaceBackend: String? = null,
+    /** Accelerator the stabilization flow network used on its last run on this device. */
+    val lastStabBackend: String? = null,
     /** Accelerator each model used on its last run on this device. */
     val lastBackend: Map<AiModel, String> = emptyMap(),
 )
@@ -133,6 +145,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             upscaleModel = prefs.getString(PREF_UPSCALE_MODEL, null)
                 ?.let { runCatching { UpscaleModel.valueOf(it) }.getOrNull() } ?: UpscaleModel.DEFAULT,
             faceEnhance = prefs.getBoolean(PREF_FACE_ENHANCE, false),
+            stabilize = prefs.getString(PREF_STABILIZE, null)
+                ?.let { runCatching { StabilizeMethod.valueOf(it) }.getOrNull() } ?: StabilizeMethod.OFF,
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -264,10 +278,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val upBackend = prefs.getString(PREF_UPSCALE_BACKEND, null)
             val faceReady = ModelStore.isReady(ctx, FaceModel.DEFAULT)
             val faceBackend = prefs.getString(PREF_FACE_BACKEND, null)
+            val stabReady = ModelStore.isReady(ctx, StabModel.DEFAULT)
+            val stabBackend = prefs.getString(PREF_STAB_BACKEND, null)
             _ui.update {
                 it.copy(
                     modelsReady = ready, lastBackend = backends, upscaleModelsReady = upReady,
                     lastUpscaleBackend = upBackend, faceModelReady = faceReady, lastFaceBackend = faceBackend,
+                    stabModelReady = stabReady, lastStabBackend = stabBackend,
                 )
             }
         }
@@ -286,6 +303,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val face = done.faceBackend
         if (face != null && prefs.getString(PREF_FACE_BACKEND, null) != face) {
             prefs.edit().putString(PREF_FACE_BACKEND, face).apply()
+        }
+        val stab = done.stabBackend
+        if (stab != null && prefs.getString(PREF_STAB_BACKEND, null) != stab) {
+            prefs.edit().putString(PREF_STAB_BACKEND, stab).apply()
         }
         refreshModels()
     }
@@ -329,8 +350,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.upscale != factor) dismissFinished()
         prefs.edit().putString(PREF_UPSCALE, factor.name).apply()
         _ui.update {
-            // "Original" frame rate means upscale only, so it needs an upscale factor.
-            val fps = if (factor == UpscaleFactor.OFF && it.targetFps == TargetFps.ORIGINAL) TargetFps.DEFAULT else it.targetFps
+            // "Original" frame rate needs something to do: an upscale factor or stabilization.
+            val fps = if (factor == UpscaleFactor.OFF && it.stabilize == StabilizeMethod.OFF &&
+                it.targetFps == TargetFps.ORIGINAL
+            ) TargetFps.DEFAULT else it.targetFps
             it.copy(upscale = factor, targetFps = fps)
         }
     }
@@ -343,6 +366,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.faceEnhance != value) dismissFinished()
         prefs.edit().putBoolean(PREF_FACE_ENHANCE, value).apply()
         _ui.update { it.copy(faceEnhance = value) }
+    }
+    fun setStabilize(value: StabilizeMethod) {
+        if (_ui.value.stabilize != value) dismissFinished()
+        prefs.edit().putString(PREF_STABILIZE, value.name).apply()
+        _ui.update {
+            // Same rule as in setUpscale: Original with nothing to do is not a valid job.
+            val fps = if (value == StabilizeMethod.OFF && it.upscale == UpscaleFactor.OFF &&
+                it.targetFps == TargetFps.ORIGINAL
+            ) TargetFps.DEFAULT else it.targetFps
+            it.copy(stabilize = value, targetFps = fps)
+        }
     }
 
     /** Hide a finished job card without dropping the selected video. */
@@ -366,6 +400,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 upscale = state.upscale,
                 upscaleModel = state.upscaleModel,
                 faceEnhance = state.faceEnhance,
+                stabilize = state.stabilize,
             ),
             TargetFps.effective(state.targetFps, video.fps),
         )
@@ -405,6 +440,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val PREF_UPSCALE_BACKEND = "upscale_backend"
         const val PREF_FACE_ENHANCE = "face_enhance"
         const val PREF_FACE_BACKEND = "face_backend"
+        const val PREF_STABILIZE = "stabilize"
+        const val PREF_STAB_BACKEND = "stab_backend"
         const val PREF_AUTO_UPDATE = "auto_update_check"
         const val PREF_LAST_UPDATE_CHECK = "last_update_check"
         const val DAY_MS = 24L * 60 * 60 * 1000
@@ -424,6 +461,7 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
                 ?.let { runCatching { Stage.valueOf(it) }.getOrNull() } ?: Stage.PROCESSING,
             backend = progress.getString(InterpolateWorker.KEY_BACKEND),
             upscaleBackend = progress.getString(InterpolateWorker.KEY_UPSCALE_BACKEND),
+            stabBackend = progress.getString(InterpolateWorker.KEY_STAB_BACKEND),
             modelName = progress.getString(InterpolateWorker.KEY_MODEL_NAME),
         )
     }
@@ -446,6 +484,9 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             upscaleBackend = outputData.getString(InterpolateWorker.KEY_UPSCALE_BACKEND),
             faceEnhance = outputData.getBoolean(InterpolateWorker.KEY_FACE_ENHANCE, false),
             faceBackend = outputData.getString(InterpolateWorker.KEY_FACE_BACKEND),
+            stabilize = outputData.getString(InterpolateWorker.KEY_STABILIZE)
+                ?.let { runCatching { StabilizeMethod.valueOf(it) }.getOrNull() } ?: StabilizeMethod.OFF,
+            stabBackend = outputData.getString(InterpolateWorker.KEY_STAB_BACKEND),
         )
     } ?: JobState.Failed("No output")
     WorkInfo.State.FAILED -> JobState.Failed(outputData.getString(InterpolateWorker.KEY_ERROR) ?: "Unknown error")

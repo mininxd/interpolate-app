@@ -49,6 +49,15 @@ void main() {
 }
 """
 
+    /** Plain 2D texture copy (used to feed the stabilization warp result into the frame ring). */
+    const val COPY_PLAIN = """$PRECISION
+varying vec2 vUv;
+uniform sampler2D uTex;
+void main() {
+    gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0);
+}
+"""
+
     /** 4 bilinear taps ≈ a 4x4 box filter, converted to Rec.709 luma. */
     const val LUMA_DOWN = """$PRECISION
 varying vec2 vUv;
