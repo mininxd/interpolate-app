@@ -1,0 +1,11 @@
+SpyNet optical-flow model, converted to LiteRT/TFLite by convert.py in this folder.
+
+Source implementation: https://github.com/sniklaus/pytorch-spynet (GPL v3).
+Original network and weights: SPyNet (Ranjan & Black, 2017),
+https://github.com/anuragranj/spynet — the weights are free for
+non-commercial and scientific research purposes, per the original authors.
+
+Converted file: spynet-stabilization.tflite
+  inputs  img0, img1  float32 NHWC [1, 256, 320, 3], RGB 0..1
+  output  output_0    float32 [1, 256, 320, 2], flow (dx, dy) in pixels at 320x256
+  SHA-256 b00df8a868a43fd3205ed09085a77313c7a8666789bca2623464cc16068a930e
