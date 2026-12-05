@@ -22,8 +22,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -767,21 +769,94 @@ private fun StabilizeSection(
         Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
     }
     Spacer(Modifier.height(10.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        StabilizeMethod.entries.forEach { method ->
-            StabilizeRow(
-                method = method,
-                selected = method == stabilize,
-                stabilizeSmooth = stabilizeSmooth,
-                modelReady = modelReady,
-                lastBackend = lastBackend,
-                enabled = enabled,
-                onClick = { onStabilize(method) },
-                onStabilizeSmooth = onStabilizeSmooth,
-            )
+    var family by rememberSaveable { mutableStateOf(stabilize.stabFamily) }
+    var lastGpu by rememberSaveable {
+        mutableStateOf(if (stabilize.stabFamily == StabilizeFamily.GPU) stabilize else StabilizeMethod.GPU)
+    }
+    var lastAi by rememberSaveable {
+        mutableStateOf(if (stabilize.stabFamily == StabilizeFamily.AI) stabilize else StabilizeMethod.AI)
+    }
+    ConnectedChoice(
+        options = listOf(
+            StabilizeFamily.OFF to stringResource(R.string.stab_off),
+            StabilizeFamily.GPU to stringResource(R.string.stab_family_gpu),
+            StabilizeFamily.AI to stringResource(R.string.stab_family_ai),
+        ),
+        selected = family,
+        enabled = enabled,
+        onSelect = {
+            if (family != it) {
+                family = it
+                onStabilize(
+                    when (it) {
+                        StabilizeFamily.OFF -> StabilizeMethod.OFF
+                        StabilizeFamily.GPU -> lastGpu
+                        StabilizeFamily.AI -> lastAi
+                    },
+                )
+            }
+        },
+    )
+    if (family != StabilizeFamily.OFF) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            stringResource(
+                if (family == StabilizeFamily.AI) R.string.mode_family_ai_desc
+                else R.string.mode_family_classic_desc,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            StabilizeMethod.entries.filter { it.stabFamily == family }.forEach { method ->
+                StabilizeRow(
+                    method = method,
+                    selected = method == stabilize,
+                    modelReady = modelReady,
+                    lastBackend = lastBackend,
+                    enabled = enabled,
+                    onClick = {
+                        when (family) {
+                            StabilizeFamily.GPU -> lastGpu = method
+                            StabilizeFamily.AI -> lastAi = method
+                            StabilizeFamily.OFF -> Unit
+                        }
+                        onStabilize(method)
+                    },
+                )
+            }
         }
+        Spacer(Modifier.height(12.dp))
+        Text(stringResource(R.string.stab_smooth_title), style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(8.dp))
+        ConnectedChoice(
+            options = listOf(
+                StabilizeSmooth.WEAK to stringResource(R.string.stab_smooth_weak),
+                StabilizeSmooth.NORMAL to stringResource(R.string.stab_smooth_normal),
+                StabilizeSmooth.STRONG to stringResource(R.string.stab_smooth_strong),
+            ),
+            selected = stabilizeSmooth,
+            enabled = enabled,
+            onSelect = onStabilizeSmooth,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            stringResource(R.string.stab_smooth_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
+
+private enum class StabilizeFamily { OFF, GPU, AI }
+
+private val StabilizeMethod.stabFamily: StabilizeFamily
+    get() = when (this) {
+        StabilizeMethod.OFF -> StabilizeFamily.OFF
+        StabilizeMethod.GPU, StabilizeMethod.GPU_HOMOGRAPHY -> StabilizeFamily.GPU
+        StabilizeMethod.AI, StabilizeMethod.AI_MESH -> StabilizeFamily.AI
+    }
 
 private fun StabilizeMethod.labelRes(): Int = when (this) {
     StabilizeMethod.OFF -> R.string.stab_off
@@ -804,71 +879,38 @@ private fun StabilizeMethod.descRes(): Int = when (this) {
 private fun StabilizeRow(
     method: StabilizeMethod,
     selected: Boolean,
-    stabilizeSmooth: StabilizeSmooth,
     modelReady: Boolean,
     lastBackend: String?,
     enabled: Boolean,
     onClick: () -> Unit,
-    onStabilizeSmooth: (StabilizeSmooth) -> Unit,
 ) {
     val context = LocalContext.current
-    val corner by animateDpAsState(
-        targetValue = if (selected) 28.dp else 12.dp,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "corner",
-    )
-    Surface(
-        onClick = onClick,
+    ChoiceRow(
+        title = stringResource(method.labelRes()),
+        selected = selected,
         enabled = enabled,
-        shape = RoundedCornerShape(corner),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
+        onClick = onClick,
     ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
-            RadioButton(selected = selected, onClick = null, enabled = enabled)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(method.labelRes()), style = MaterialTheme.typography.titleSmall)
-                AnimatedVisibility(selected) {
-                    Column {
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(method.descRes()), style = MaterialTheme.typography.bodySmall)
-                        if (method.isOn) {
-                            Spacer(Modifier.height(8.dp))
-                            ConnectedChoice(
-                                options = listOf(
-                                    StabilizeSmooth.WEAK to stringResource(R.string.stab_smooth_weak),
-                                    StabilizeSmooth.NORMAL to stringResource(R.string.stab_smooth_normal),
-                                    StabilizeSmooth.STRONG to stringResource(R.string.stab_smooth_strong),
-                                ),
-                                selected = stabilizeSmooth,
-                                enabled = enabled,
-                                onSelect = onStabilizeSmooth,
-                            )
-                        }
-                        if (method.usesAiFlow) {
-                            val model = StabModel.DEFAULT
-                            Spacer(Modifier.height(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    lastBackend?.let { stringResource(R.string.backend_last, it) }
-                                        ?: stringResource(R.string.backend_order),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                if (modelReady) stringResource(R.string.model_ready, model.license)
-                                else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.downloadBytes), model.license),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-                }
+        Spacer(Modifier.height(4.dp))
+        Text(stringResource(method.descRes()), style = MaterialTheme.typography.bodySmall)
+        if (method.usesAiFlow) {
+            val model = StabModel.DEFAULT
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    lastBackend?.let { stringResource(R.string.backend_last, it) }
+                        ?: stringResource(R.string.backend_order),
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (modelReady) stringResource(R.string.model_ready, model.license)
+                else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.downloadBytes), model.license),
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
     }
 }
@@ -1193,6 +1235,68 @@ private fun ModeRow(
     onHighQuality: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    ChoiceRow(
+        title = stringResource(mode.labelRes()) + (mode.subRes()?.let { " (" + stringResource(it) + ")" } ?: ""),
+        selected = selected,
+        enabled = enabled,
+        onClick = onClick,
+        titleExtras = {
+            if (mode == InterpolationMode.DEFAULT) Tag(stringResource(R.string.recommended), MaterialTheme.colorScheme.primaryContainer)
+            if (mode.experimental) Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
+        },
+    ) {
+        Spacer(Modifier.height(4.dp))
+        Text(stringResource(mode.descRes()), style = MaterialTheme.typography.bodySmall)
+        if (mode.hasQualityOption) {
+            Spacer(Modifier.height(8.dp))
+            ConnectedChoice(
+                options = if (mode.family == ModeFamily.AI) {
+                    listOf(false to stringResource(R.string.mode_rife_fast), true to stringResource(R.string.mode_rife_hq))
+                } else {
+                    listOf(false to stringResource(R.string.mode_block_fast), true to stringResource(R.string.mode_block_hq))
+                },
+                selected = highQuality,
+                enabled = enabled,
+                onSelect = onHighQuality,
+            )
+        }
+        val model = mode.model
+        if (model != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.ai_resolution_note, model.inputWidth, model.inputHeight),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    lastBackend?.let { stringResource(R.string.backend_last, it) } ?: stringResource(R.string.backend_order),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (modelReady) stringResource(R.string.model_ready, model.license)
+                else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.sizeBytes), model.license),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+}
+
+/** Shared method-card used by the interpolation and stabilize pickers. */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ChoiceRow(
+    title: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    titleExtras: @Composable FlowRowScope.() -> Unit = {},
+    expandedContent: @Composable ColumnScope.() -> Unit = {},
+) {
     val corner by animateDpAsState(
         targetValue = if (selected) 28.dp else 12.dp,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
@@ -1215,54 +1319,11 @@ private fun ModeRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        stringResource(mode.labelRes()) + (mode.subRes()?.let { " (" + stringResource(it) + ")" } ?: ""),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    if (mode == InterpolationMode.DEFAULT) Tag(stringResource(R.string.recommended), MaterialTheme.colorScheme.primaryContainer)
-                    if (mode.experimental) Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
+                    Text(title, style = MaterialTheme.typography.titleSmall)
+                    titleExtras()
                 }
                 AnimatedVisibility(selected) {
-                    Column {
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(mode.descRes()), style = MaterialTheme.typography.bodySmall)
-                        if (mode.hasQualityOption) {
-                            Spacer(Modifier.height(8.dp))
-                            ConnectedChoice(
-                                options = if (mode.family == ModeFamily.AI) {
-                                    listOf(false to stringResource(R.string.mode_rife_fast), true to stringResource(R.string.mode_rife_hq))
-                                } else {
-                                    listOf(false to stringResource(R.string.mode_block_fast), true to stringResource(R.string.mode_block_hq))
-                                },
-                                selected = highQuality,
-                                enabled = enabled,
-                                onSelect = onHighQuality,
-                            )
-                        }
-                        val model = mode.model
-                        if (model != null) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                stringResource(R.string.ai_resolution_note, model.inputWidth, model.inputHeight),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    lastBackend?.let { stringResource(R.string.backend_last, it) } ?: stringResource(R.string.backend_order),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                if (modelReady) stringResource(R.string.model_ready, model.license)
-                                else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.sizeBytes), model.license),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
+                    Column(content = expandedContent)
                 }
             }
         }
