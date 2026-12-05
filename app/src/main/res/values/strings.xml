@@ -116,7 +116,7 @@
     <string name="backend_order">Accelerator: NPU → GPU → CPU, picked automatically.</string>
     <string name="backend_last">Last run on this device: %1$s</string>
     <string name="fps_title">Output frame rate</string>
-    <string name="fps_option">%d fps</string>
+    <string name="fps_option">%d</string>
     <string name="fps_downscale_preview">No encoder on this device supports this resolution at all, so the output will be scaled down to %1$d×%2$d.</string>
     <string name="codec_title">Encoder</string>
     <string name="codec_avc">H.264</string>
