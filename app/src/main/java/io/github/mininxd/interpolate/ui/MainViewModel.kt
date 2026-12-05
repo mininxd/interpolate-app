@@ -15,6 +15,7 @@ import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
 import io.github.mininxd.interpolate.engine.StabilizeMethod
+import io.github.mininxd.interpolate.engine.StabilizeSmooth
 import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.ai.AiModel
@@ -114,6 +115,8 @@ data class UiState(
     val faceEnhance: Boolean = false,
     /** Video stabilization method (Experimental). */
     val stabilize: StabilizeMethod = StabilizeMethod.OFF,
+    /** Path-smoothing window for stabilization. */
+    val stabilizeSmooth: StabilizeSmooth = StabilizeSmooth.DEFAULT,
     val hevcAvailable: Boolean = false,
     /** Models already downloaded to the device. */
     val modelsReady: Set<AiModel> = emptySet(),
@@ -147,6 +150,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             faceEnhance = prefs.getBoolean(PREF_FACE_ENHANCE, false),
             stabilize = prefs.getString(PREF_STABILIZE, null)
                 ?.let { runCatching { StabilizeMethod.valueOf(it) }.getOrNull() } ?: StabilizeMethod.OFF,
+            stabilizeSmooth = prefs.getString(PREF_STAB_SMOOTH, null)
+                ?.let { runCatching { StabilizeSmooth.valueOf(it) }.getOrNull() } ?: StabilizeSmooth.DEFAULT,
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -378,6 +383,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(stabilize = value, targetFps = fps)
         }
     }
+    fun setStabilizeSmooth(value: StabilizeSmooth) {
+        if (_ui.value.stabilizeSmooth != value) dismissFinished()
+        prefs.edit().putString(PREF_STAB_SMOOTH, value.name).apply()
+        _ui.update { it.copy(stabilizeSmooth = value) }
+    }
 
     /** Hide a finished job card without dropping the selected video. */
     fun dismissFinished() {
@@ -401,6 +411,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 upscaleModel = state.upscaleModel,
                 faceEnhance = state.faceEnhance,
                 stabilize = state.stabilize,
+                stabilizeSmooth = state.stabilizeSmooth,
             ),
             TargetFps.effective(state.targetFps, video.fps),
         )
@@ -441,6 +452,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val PREF_FACE_ENHANCE = "face_enhance"
         const val PREF_FACE_BACKEND = "face_backend"
         const val PREF_STABILIZE = "stabilize"
+        const val PREF_STAB_SMOOTH = "stab_smooth"
         const val PREF_STAB_BACKEND = "stab_backend"
         const val PREF_AUTO_UPDATE = "auto_update_check"
         const val PREF_LAST_UPDATE_CHECK = "last_update_check"

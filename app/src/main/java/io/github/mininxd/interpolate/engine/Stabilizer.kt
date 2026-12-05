@@ -23,283 +23,35 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.hypot
-import kotlin.math.ln
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /** How camera shake is measured for the stabilization pass (Experimental). */
-enum class StabilizeMethod { OFF, GPU, AI }
+enum class StabilizeMethod {
+    OFF,
+    /** Block-matching motion, a similarity path, Gaussian smoothing. */
+    GPU,
+    /** Block-matching motion, a robust homography path, Gaussian smoothing of the four corners. */
+    GPU_HOMOGRAPHY,
+    /** SpyNet flow, a similarity path, Gaussian smoothing. */
+    AI,
+    /** SpyNet flow, an 8×8 mesh path, Gaussian smoothing of each node. */
+    AI_MESH,
+    ;
 
-/**
- * One frame-to-frame camera-motion increment, and one cumulative trajectory sample: translation
- * in full-resolution pixels, rotation in radians, log scale. All in stored-frame coordinates
- * (x right, y up — the orientation of the textures in the frame ring).
- */
-internal data class MotionDelta(val tx: Float, val ty: Float, val theta: Float, val logScale: Float) {
-    operator fun plus(o: MotionDelta) = MotionDelta(tx + o.tx, ty + o.ty, theta + o.theta, logScale + o.logScale)
-    operator fun minus(o: MotionDelta) = MotionDelta(tx - o.tx, ty - o.ty, theta - o.theta, logScale - o.logScale)
-    operator fun times(s: Float) = MotionDelta(tx * s, ty * s, theta * s, logScale * s)
-
-    companion object {
-        val ZERO = MotionDelta(0f, 0f, 0f, 0f)
-    }
-}
-
-/**
- * Trajectory maths for stabilization: robust similarity fit of a displacement field, Gaussian
- * smoothing of the cumulative camera path, and per-frame sampling matrices that warp each frame
- * from the original path onto the smoothed one.
- *
- * The sampling transform for frame i uses the correction Δi = smoothed_i − original_i (in
- * cumulative trajectory space): to first order the frame must be sampled with translation
- * −Δt, rotation −Δθ and scale exp(−Δ log-scale), on top of a fixed centre crop that keeps the
- * central [CROP_KEEP] of the frame, so warped edges never show. Corrections are additionally
- * shrunk until all four output corners sample inside the source frame.
- */
-internal object StabilizationMath {
-    /** Fraction of the frame that stays visible after stabilization (the rest is crop margin). */
-    const val CROP_KEEP = 0.9f
-
-    /**
-     * Fits one frame-to-frame increment from displacement samples. [samples] holds groups of
-     * four floats (x, y, dx, dy): the position in full-res stored-frame pixels and the content
-     * displacement from the previous frame to this one at that position. Robust in three steps:
-     * a median gate rejects gross outliers (moving objects), a least-squares affine fit follows,
-     * and one outlier-rejection iteration refits without the worst residuals. The affine is then
-     * decomposed into translation (at the frame centre), rotation and log scale.
-     */
-    fun fitSimilarity(samples: FloatArray, count: Int, width: Int, height: Int): MotionDelta {
-        if (count <= 0) return MotionDelta.ZERO
-        val medX = medianOf(samples, count, 2)
-        val medY = medianOf(samples, count, 3)
-        val translationOnly = MotionDelta(medX, medY, 0f, 0f)
-        if (count < MIN_FIT_SAMPLES) return clampDelta(translationOnly, width, height)
-
-        // Median gate: keep samples whose displacement is near the median displacement.
-        val gated = IntArray(count)
-        var gatedCount = 0
-        for (i in 0 until count) {
-            val dx = samples[i * 4 + 2] - medX
-            val dy = samples[i * 4 + 3] - medY
-            if (abs(dx) <= MEDIAN_GATE_PX && abs(dy) <= MEDIAN_GATE_PX) gated[gatedCount++] = i
-        }
-        if (gatedCount < MIN_FIT_SAMPLES) return clampDelta(translationOnly, width, height)
-
-        var fit = leastSquares(samples, gated, gatedCount, width, height)
-            ?: return clampDelta(translationOnly, width, height)
-        // One outlier-rejection iteration: drop samples far from the fitted field, then refit.
-        val residuals = FloatArray(gatedCount)
-        for (j in 0 until gatedCount) {
-            val i = gated[j]
-            val cx = samples[i * 4] - width / 2f
-            val cy = samples[i * 4 + 1] - height / 2f
-            val fx = fit[0] * cx + fit[1] * cy + fit[2]
-            val fy = fit[3] * cx + fit[4] * cy + fit[5]
-            residuals[j] = hypot(samples[i * 4 + 2] - fx, samples[i * 4 + 3] - fy)
-        }
-        val medR = median(residuals, gatedCount)
-        val threshold = maxOf(MIN_RESIDUAL_PX, RESIDUAL_MEDIAN_FACTOR * medR)
-        val kept = IntArray(gatedCount)
-        var keptCount = 0
-        for (j in 0 until gatedCount) if (residuals[j] <= threshold) kept[keptCount++] = gated[j]
-        if (keptCount >= MIN_FIT_SAMPLES && keptCount < gatedCount) {
-            fit = leastSquares(samples, kept, keptCount, width, height) ?: fit
-        }
-
-        // Decompose M = I + A (A from the fit, on centre-relative coordinates) as a similarity.
-        val m11 = 1f + fit[0]
-        val m12 = fit[1]
-        val m21 = fit[3]
-        val m22 = 1f + fit[4]
-        val theta = atan2(m21 - m12, m11 + m22)
-        val scale = hypot(m11 + m22, m21 - m12) / 2f
-        val delta = MotionDelta(fit[2], fit[5], theta, if (scale > 0.05f) ln(scale) else 0f)
-        return clampDelta(delta, width, height)
-    }
-
-    /** Least-squares affine (dx = a·cx + b·cy + tx, dy = d·cx + e·cy + ty); null when singular. */
-    private fun leastSquares(samples: FloatArray, indices: IntArray, n: Int, width: Int, height: Int): FloatArray? {
-        var sxx = 0.0; var sxy = 0.0; var syy = 0.0; var sx = 0.0; var sy = 0.0
-        var sxdx = 0.0; var sydx = 0.0; var sdx = 0.0
-        var sxdy = 0.0; var sydy = 0.0; var sdy = 0.0
-        val cx0 = width / 2.0
-        val cy0 = height / 2.0
-        for (j in 0 until n) {
-            val i = indices[j] * 4
-            val cx = samples[i] - cx0
-            val cy = samples[i + 1] - cy0
-            val dx = samples[i + 2].toDouble()
-            val dy = samples[i + 3].toDouble()
-            sxx += cx * cx; sxy += cx * cy; syy += cy * cy; sx += cx; sy += cy
-            sxdx += cx * dx; sydx += cy * dx; sdx += dx
-            sxdy += cx * dy; sydy += cy * dy; sdy += dy
-        }
-        val a = solve3(sxx, sxy, sx, sxy, syy, sy, sx, sy, n.toDouble(), sxdx, sydx, sdx) ?: return null
-        val b = solve3(sxx, sxy, sx, sxy, syy, sy, sx, sy, n.toDouble(), sxdy, sydy, sdy) ?: return null
-        return floatArrayOf(a[0].toFloat(), a[1].toFloat(), a[2].toFloat(), b[0].toFloat(), b[1].toFloat(), b[2].toFloat())
-    }
-
-    /** Cramer's rule for a 3x3 system; null when (near-)singular. */
-    private fun solve3(
-        a11: Double, a12: Double, a13: Double,
-        a21: Double, a22: Double, a23: Double,
-        a31: Double, a32: Double, a33: Double,
-        b1: Double, b2: Double, b3: Double,
-    ): DoubleArray? {
-        val det = a11 * (a22 * a33 - a23 * a32) - a12 * (a21 * a33 - a23 * a31) + a13 * (a21 * a32 - a22 * a31)
-        if (abs(det) < 1e-9) return null
-        val x = (b1 * (a22 * a33 - a23 * a32) - a12 * (b2 * a33 - a23 * b3) + a13 * (b2 * a32 - a22 * b3)) / det
-        val y = (a11 * (b2 * a33 - a23 * b3) - b1 * (a21 * a33 - a23 * a31) + a13 * (a21 * b3 - b2 * a31)) / det
-        val z = (a11 * (a22 * b3 - b2 * a32) - a12 * (a21 * b3 - b2 * a31) + b1 * (a21 * a32 - a22 * a31)) / det
-        return doubleArrayOf(x, y, z)
-    }
-
-    private fun clampDelta(d: MotionDelta, width: Int, height: Int): MotionDelta {
-        val maxT = 0.2f * minOf(width, height)
-        val len = hypot(d.tx, d.ty)
-        val s = if (len > maxT) maxT / len else 1f
-        return MotionDelta(
-            d.tx * s, d.ty * s,
-            d.theta.coerceIn(-MAX_FRAME_THETA, MAX_FRAME_THETA),
-            d.logScale.coerceIn(-MAX_FRAME_LOG_SCALE, MAX_FRAME_LOG_SCALE),
-        )
-    }
-
-    private fun medianOf(samples: FloatArray, count: Int, component: Int): Float {
-        val v = FloatArray(count) { samples[it * 4 + component] }
-        v.sort()
-        return if (count % 2 == 1) v[count / 2] else (v[count / 2 - 1] + v[count / 2]) / 2f
-    }
-
-    private fun median(values: FloatArray, count: Int): Float {
-        val v = values.copyOf(count)
-        v.sort()
-        return if (count % 2 == 1) v[count / 2] else (v[count / 2 - 1] + v[count / 2]) / 2f
-    }
-
-    /** Centred Gaussian smoothing of one trajectory component; edges replicate the end values. */
-    fun smooth(values: FloatArray, window: Int): FloatArray {
-        val n = values.size
-        if (n < 3 || window <= 1) return values.copyOf()
-        val radius = window / 2
-        val sigma = maxOf(1f, window / 4f)
-        val kernel = FloatArray(2 * radius + 1) { i ->
-            val d = (i - radius).toFloat()
-            exp(-(d * d) / (2f * sigma * sigma))
-        }
-        val out = FloatArray(n)
-        for (i in 0 until n) {
-            var acc = 0f
-            var wsum = 0f
-            for (k in -radius..radius) {
-                val j = (i + k).coerceIn(0, n - 1)
-                val w = kernel[k + radius]
-                acc += values[j] * w
-                wsum += w
-            }
-            out[i] = acc / wsum
-        }
-        return out
-    }
-
-    /**
-     * Builds one sampling matrix per source frame from the per-pair [deltas]: cumulative
-     * trajectory, Gaussian smoothing over about one second ([sourceFps] frames), then the
-     * correction per frame, shrunk until the warped corners stay inside the source frame.
-     * Matrices are 4x4 column-major, in stored-frame UV space, for use as `uTexMatrix`.
-     */
-    fun buildWarps(deltas: List<MotionDelta>, sourceFps: Float, width: Int, height: Int): List<FloatArray> {
-        val frames = deltas.size + 1
-        val tx = FloatArray(frames)
-        val ty = FloatArray(frames)
-        val th = FloatArray(frames)
-        val ls = FloatArray(frames)
-        for (i in deltas.indices) {
-            tx[i + 1] = tx[i] + deltas[i].tx
-            ty[i + 1] = ty[i] + deltas[i].ty
-            th[i + 1] = th[i] + deltas[i].theta
-            ls[i + 1] = ls[i] + deltas[i].logScale
-        }
-        var window = sourceFps.roundToInt().coerceIn(1, 121)
-        if (window % 2 == 0) window += 1
-        val stx = smooth(tx, window)
-        val sty = smooth(ty, window)
-        val sth = smooth(th, window)
-        val sls = smooth(ls, window)
-        return List(frames) { i ->
-            val correction = MotionDelta(stx[i] - tx[i], sty[i] - ty[i], sth[i] - th[i], sls[i] - ls[i])
-            var scale = 1f
-            var matrix = warpMatrix(correction, width, height)
-            var tries = 0
-            while (!cornersInside(matrix) && tries < MAX_SHRINK_TRIES) {
-                scale *= SHRINK_STEP
-                matrix = warpMatrix(correction * scale, width, height)
-                tries++
-            }
-            if (!cornersInside(matrix)) matrix = warpMatrix(MotionDelta.ZERO, width, height)
-            matrix
-        }
-    }
-
-    /**
-     * The sampling matrix for one frame: source = centre + k · R(−Δθ) · (output − centre) − Δt,
-     * with k = [CROP_KEEP] · exp(−Δ log-scale). [correction] is Δ = smoothed − original.
-     */
-    private fun warpMatrix(correction: MotionDelta, width: Int, height: Int): FloatArray {
-        val theta = -correction.theta
-        val k = CROP_KEEP * exp(-correction.logScale)
-        val txN = -correction.tx / width
-        val tyN = -correction.ty / height
-        val cos = cos(theta)
-        val sin = sin(theta)
-        val m = FloatArray(16)
-        m[0] = k * cos
-        m[1] = k * sin
-        m[4] = -k * sin
-        m[5] = k * cos
-        m[10] = 1f
-        m[12] = 0.5f - 0.5f * k * cos + 0.5f * k * sin + txN
-        m[13] = 0.5f - 0.5f * k * sin - 0.5f * k * cos + tyN
-        m[15] = 1f
-        return m
-    }
-
-    /** True when the four output corners sample inside the source frame under matrix [m]. */
-    private fun cornersInside(m: FloatArray): Boolean {
-        for (u in floatArrayOf(0f, 1f)) {
-            for (v in floatArrayOf(0f, 1f)) {
-                val su = m[0] * u + m[4] * v + m[12]
-                val sv = m[1] * u + m[5] * v + m[13]
-                if (su < -EPS || su > 1f + EPS || sv < -EPS || sv > 1f + EPS) return false
-            }
-        }
-        return true
-    }
-
-    private const val MIN_FIT_SAMPLES = 12
-    private const val MEDIAN_GATE_PX = 20f
-    private const val MIN_RESIDUAL_PX = 2.5f
-    private const val RESIDUAL_MEDIAN_FACTOR = 2.5f
-    private const val MAX_FRAME_THETA = 0.03f
-    private const val MAX_FRAME_LOG_SCALE = 0.02f
-    private const val MAX_SHRINK_TRIES = 16
-    private const val SHRINK_STEP = 0.85f
-    private const val EPS = 0.001f
+    val isOn: Boolean get() = this != OFF
+    val usesGpuMotion: Boolean get() = this == GPU || this == GPU_HOMOGRAPHY
+    val usesAiFlow: Boolean get() = this == AI || this == AI_MESH
 }
 
 /**
  * Pass 1 of stabilization: decodes the input a second time on its own offscreen EGL context and
  * estimates the camera motion between consecutive frames, then turns the estimates into one
- * warp matrix per source frame (see [StabilizationMath]).
+ * warp per source frame (see [StabilizationMath]).
  *
- * GPU method: the pipeline's own block matching (LUMA_DOWN + MOTION_SEARCH + MOTION_SMOOTH at
- * 1/8 resolution), read back and fitted. AI method: frames are box-downscaled to the network
- * size, read back and run through [AiFlowEstimator]; the flow field is sampled on a grid and
- * fitted the same way. A pair whose estimation fails contributes zero motion instead of failing
+ * GPU methods use the pipeline's own block matching (LUMA_DOWN + MOTION_SEARCH + MOTION_SMOOTH at
+ * 1/8 resolution), read back and fitted as a similarity or a robust homography. AI methods
+ * box-downscale each frame and run it through [AiFlowEstimator]; the flow field is sampled on
+ * a grid and fitted as a similarity or an 8×8 mesh. A pair whose estimation fails contributes zero motion instead of failing
  * the job.
  */
 internal class StabilizationAnalyzer(
@@ -309,10 +61,11 @@ internal class StabilizationAnalyzer(
     private val flowNet: AiFlowEstimator?,
     private val onProgress: (Float) -> Unit,
     private val isCancelled: () -> Boolean,
+    private val smooth: StabilizeSmooth = StabilizeSmooth.DEFAULT,
 ) {
-    fun analyze(sourceFps: Float): List<FloatArray> {
-        check(method != StabilizeMethod.OFF) { "Analyzer called with stabilization off" }
-        if (method == StabilizeMethod.AI) check(flowNet != null) { "AI stabilization needs a flow network" }
+    fun analyze(sourceFps: Float): List<StabWarp> {
+        check(method.isOn) { "Analyzer called with stabilization off" }
+        if (method.usesAiFlow) check(flowNet != null) { "AI stabilization needs a flow network" }
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var egl: PbufferEgl? = null
@@ -348,13 +101,13 @@ internal class StabilizationAnalyzer(
 
             val lowW = maxOf(8, srcW / Shaders.MOTION_SCALE)
             val lowH = maxOf(8, srcH / Shaders.MOTION_SCALE)
-            val lumaProgram = if (method == StabilizeMethod.GPU) prog(Shaders.LUMA_DOWN) else 0
-            val searchProgram = if (method == StabilizeMethod.GPU) prog(Shaders.MOTION_SEARCH) else 0
-            val smoothProgram = if (method == StabilizeMethod.GPU) prog(Shaders.MOTION_SMOOTH) else 0
-            val lumas = if (method == StabilizeMethod.GPU) arrayOf(target(lowW, lowH), target(lowW, lowH)) else emptyArray()
-            val mvRaw = if (method == StabilizeMethod.GPU) target(lowW, lowH) else null
-            val mvSmooth = if (method == StabilizeMethod.GPU) target(lowW, lowH) else null
-            val mvBuffer = if (method == StabilizeMethod.GPU) {
+            val lumaProgram = if (method.usesGpuMotion) prog(Shaders.LUMA_DOWN) else 0
+            val searchProgram = if (method.usesGpuMotion) prog(Shaders.MOTION_SEARCH) else 0
+            val smoothProgram = if (method.usesGpuMotion) prog(Shaders.MOTION_SMOOTH) else 0
+            val lumas = if (method.usesGpuMotion) arrayOf(target(lowW, lowH), target(lowW, lowH)) else emptyArray()
+            val mvRaw = if (method.usesGpuMotion) target(lowW, lowH) else null
+            val mvSmooth = if (method.usesGpuMotion) target(lowW, lowH) else null
+            val mvBuffer = if (method.usesGpuMotion) {
                 ByteBuffer.allocateDirect(lowW * lowH * 4).order(ByteOrder.nativeOrder())
             } else {
                 null
@@ -362,9 +115,9 @@ internal class StabilizationAnalyzer(
 
             val netW = flowNet?.width ?: 0
             val netH = flowNet?.height ?: 0
-            val boxProgram = if (method == StabilizeMethod.AI) prog(Shaders.COPY_2D) else 0
-            val smalls = if (method == StabilizeMethod.AI) arrayOf(target(netW, netH), target(netW, netH)) else emptyArray()
-            val aiBuffer = if (method == StabilizeMethod.AI) {
+            val boxProgram = if (method.usesAiFlow) prog(Shaders.COPY_2D) else 0
+            val smalls = if (method.usesAiFlow) arrayOf(target(netW, netH), target(netW, netH)) else emptyArray()
+            val aiBuffer = if (method.usesAiFlow) {
                 ByteBuffer.allocateDirect(netW * netH * 4).order(ByteOrder.nativeOrder())
             } else {
                 null
@@ -418,7 +171,9 @@ internal class StabilizationAnalyzer(
 
             val info = MediaCodec.BufferInfo()
             val texMatrix = FloatArray(16)
-            val deltas = ArrayList<MotionDelta>()
+            val similarities = ArrayList<MotionDelta>()
+            val homographies = ArrayList<FloatArray>()
+            val meshes = ArrayList<FloatArray>()
             var inputDone = false
             var decodeDone = false
             var havePrev = false
@@ -427,7 +182,7 @@ internal class StabilizationAnalyzer(
             var slot = 0
             var prevAiFrame: FloatArray? = null
 
-            fun estimateGpu(): MotionDelta {
+            fun gpuSamples(): Pair<FloatArray, Int> {
                 val prev = lumas[1 - slot]
                 val next = lumas[slot]
                 mvRaw!!.bind()
@@ -465,7 +220,7 @@ internal class StabilizationAnalyzer(
                         count++
                     }
                 }
-                return StabilizationMath.fitSimilarity(samples, count, srcW, srcH)
+                return samples to count
             }
 
             fun readAiFrame(target: RenderTarget): FloatArray {
@@ -490,7 +245,7 @@ internal class StabilizationAnalyzer(
                 return out
             }
 
-            fun estimateAi(prevFrame: FloatArray, curFrame: FloatArray): MotionDelta {
+            fun aiSamples(prevFrame: FloatArray, curFrame: FloatArray): Pair<FloatArray, Int> {
                 val flow = flowNet!!.flow(prevFrame, curFrame)
                 val step = AI_SAMPLE_STEP
                 val cols = netW / step
@@ -516,7 +271,35 @@ internal class StabilizationAnalyzer(
                         count++
                     }
                 }
-                return StabilizationMath.fitSimilarity(samples, count, srcW, srcH)
+                return samples to count
+            }
+
+            fun fitPair(samples: FloatArray, count: Int) {
+                when (method) {
+                    StabilizeMethod.GPU -> similarities += StabilizationMath.fitSimilarity(samples, count, srcW, srcH)
+                    StabilizeMethod.AI -> similarities += StabilizationMath.fitSimilarity(samples, count, srcW, srcH)
+                    StabilizeMethod.GPU_HOMOGRAPHY -> {
+                        val h = StabilizationMath.fitHomography(samples, count, srcW, srcH)
+                        homographies += h ?: run {
+                            val d = StabilizationMath.fitSimilarity(samples, count, srcW, srcH)
+                            // Fall back to a similarity, written as a homography about the centre.
+                            val cth = kotlin.math.cos(d.theta)
+                            val sth = kotlin.math.sin(d.theta)
+                            val sc = kotlin.math.exp(d.logScale)
+                            val cx = srcW / 2f
+                            val cy = srcH / 2f
+                            val r00 = sc * cth; val r01 = -sc * sth
+                            val r10 = sc * sth; val r11 = sc * cth
+                            floatArrayOf(
+                                r00, r01, cx - (r00 * cx + r01 * cy) + d.tx,
+                                r10, r11, cy - (r10 * cx + r11 * cy) + d.ty,
+                                0f, 0f, 1f,
+                            )
+                        }
+                    }
+                    StabilizeMethod.AI_MESH -> meshes += StabilizationMath.fitMeshDeltas(samples, count, srcW, srcH)
+                    StabilizeMethod.OFF -> Unit
+                }
             }
 
             while (!decodeDone) {
@@ -551,18 +334,23 @@ internal class StabilizationAnalyzer(
                                 GLES20.glUseProgram(copyProgram)
                                 bindTex(copyProgram, "uTex", 0, oesTexture, external = true)
                                 draw(copyProgram, texMatrix)
-                                val delta = when (method) {
-                                    StabilizeMethod.GPU -> {
+                                when {
+                                    method.usesGpuMotion -> {
                                         lumas[slot].bind()
                                         GLES20.glUseProgram(lumaProgram)
                                         bindTex(lumaProgram, "uTex", 0, frame.texture)
                                         GLES20.glUniform2f(loc(lumaProgram, "uSrcTexel"), 1f / srcW, 1f / srcH)
                                         draw(lumaProgram)
-                                        if (havePrev) runCatching { estimateGpu() }
-                                            .onFailure { Log.w(TAG, "GPU motion estimate failed", it) }
-                                            .getOrElse { MotionDelta.ZERO } else null
+                                        if (havePrev) {
+                                            runCatching { gpuSamples() }
+                                                .onFailure { Log.w(TAG, "GPU motion estimate failed", it) }
+                                                .onSuccess { (samples, count) -> fitPair(samples, count) }
+                                                .getOrElse {
+                                                    fitPair(FloatArray(0), 0)
+                                                }
+                                        }
                                     }
-                                    StabilizeMethod.AI -> {
+                                    method.usesAiFlow -> {
                                         val small = smalls[slot]
                                         small.bind()
                                         GLES20.glUseProgram(boxProgram)
@@ -577,13 +365,14 @@ internal class StabilizationAnalyzer(
                                         val cur = readAiFrame(small)
                                         val prev = prevAiFrame
                                         prevAiFrame = cur
-                                        if (havePrev && prev != null) runCatching { estimateAi(prev, cur) }
-                                            .onFailure { Log.w(TAG, "AI flow estimate failed", it) }
-                                            .getOrElse { MotionDelta.ZERO } else null
+                                        if (havePrev && prev != null) {
+                                            runCatching { aiSamples(prev, cur) }
+                                                .onFailure { Log.w(TAG, "AI flow estimate failed", it) }
+                                                .onSuccess { (samples, count) -> fitPair(samples, count) }
+                                                .getOrElse { fitPair(FloatArray(0), 0) }
+                                        }
                                     }
-                                    StabilizeMethod.OFF -> null
                                 }
-                                if (delta != null) deltas += delta
                                 havePrev = true
                                 lastPts = pts
                                 slot = 1 - slot
@@ -599,7 +388,15 @@ internal class StabilizationAnalyzer(
                 }
             }
             if (!havePrev) throw IllegalStateException("The video has no decodable frames")
-            return StabilizationMath.buildWarps(deltas, sourceFps, srcW, srcH)
+            return when (method) {
+                StabilizeMethod.GPU, StabilizeMethod.AI ->
+                    StabilizationMath.buildSimilarityWarps(similarities, sourceFps, srcW, srcH, smooth.seconds)
+                StabilizeMethod.GPU_HOMOGRAPHY ->
+                    StabilizationMath.buildHomographyWarps(homographies, sourceFps, srcW, srcH, smooth.seconds)
+                StabilizeMethod.AI_MESH ->
+                    StabilizationMath.buildMeshWarps(meshes, sourceFps, srcW, srcH, smoothSeconds = smooth.seconds)
+                StabilizeMethod.OFF -> emptyList()
+            }
         } finally {
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
@@ -681,8 +478,9 @@ internal class StabilizationAnalyzer(
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             EGL14.eglDestroySurface(display, surface)
             EGL14.eglDestroyContext(display, context)
+            // Do not eglTerminate the default display: LiteRT GPU contexts and the encoder
+            // EGL context may already exist on this process / thread.
             EGL14.eglReleaseThread()
-            EGL14.eglTerminate(display)
         }
     }
 

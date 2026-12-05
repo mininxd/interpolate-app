@@ -70,6 +70,8 @@ data class InterpolationOptions(
     val faceEnhance: Boolean = false,
     /** Video stabilization: a motion-analysis pass first, then a per-frame warp at ingest (Experimental). */
     val stabilize: StabilizeMethod = StabilizeMethod.OFF,
+    /** Path-smoothing window for stabilization (ignored when [stabilize] is Off). */
+    val stabilizeSmooth: StabilizeSmooth = StabilizeSmooth.DEFAULT,
 )
 
 /** What the pipeline is doing right now. */
@@ -178,7 +180,7 @@ class VideoInterpolator(
             // Without interpolation the frames are passed through, so no motion or AI work is needed.
             val mode = if (keepTiming) InterpolationMode.DUPLICATE else options.mode
             val upscale = options.upscale
-            if (keepTiming && upscale == UpscaleFactor.OFF && options.stabilize == StabilizeMethod.OFF) {
+            if (keepTiming && upscale == UpscaleFactor.OFF && !options.stabilize.isOn) {
                 throw IllegalArgumentException("Pick a frame rate, an upscale factor or stabilization")
             }
             val reqW = srcW * upscale.factor
@@ -205,7 +207,7 @@ class VideoInterpolator(
             val model = mode.model
             val upModel = options.upscaleModel.takeIf { upscale != UpscaleFactor.OFF }
             val faceModel = FaceModel.DEFAULT.takeIf { options.faceEnhance }
-            val stabModel = StabModel.DEFAULT.takeIf { options.stabilize == StabilizeMethod.AI }
+            val stabModel = StabModel.DEFAULT.takeIf { options.stabilize.usesAiFlow }
             checkMemory(listOfNotNull(model, upModel, faceModel, stabModel))
             if (model != null) {
                 val file = ModelStore.ensure(
@@ -257,7 +259,7 @@ class VideoInterpolator(
             val stabBackend = flowNet?.backend
 
             // ---- Stabilization analysis (pass 1: decode again, smooth the camera path) ----
-            val warps: List<FloatArray>? = if (options.stabilize != StabilizeMethod.OFF) {
+            val warps: List<StabWarp>? = if (options.stabilize.isOn) {
                 StabilizationAnalyzer(context, input, options.stabilize, flowNet, { f ->
                     onProgress(
                         InterpolationProgress(
@@ -266,7 +268,7 @@ class VideoInterpolator(
                             upscaleBackend = upscaleBackend, faceBackend = faceBackend, stabBackend = stabBackend,
                         ),
                     )
-                }, isCancelled).analyze(sourceFps ?: 30f)
+                }, isCancelled, options.stabilizeSmooth).analyze(sourceFps ?: 30f)
             } else {
                 null
             }
@@ -318,7 +320,7 @@ class VideoInterpolator(
             var srcFrameIndex = 0
             fun ingest(matrix: FloatArray) {
                 // The analysis pass counted the same accepted frames in the same order.
-                if (warps != null) gl.setStabCorrection(warps[minOf(srcFrameIndex, warps.lastIndex)])
+                if (warps != null) gl.setStabWarp(warps[minOf(srcFrameIndex, warps.lastIndex)])
                 gl.ingest(matrix)
                 driver?.push(gl.readAiInput())
                 srcFrameIndex++
@@ -784,7 +786,7 @@ class VideoInterpolator(
             for ((name, caps) in candidates) {
                 val (w, h) = aligned(caps, 1.0)
                 if (w >= 64 && h >= 64 && caps.isSizeSupported(w, h) &&
-                    runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(true)
+                    runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(false)
                 ) {
                     return EncoderChoice(name, w, h, fps)
                 }
@@ -809,7 +811,7 @@ class VideoInterpolator(
                 repeat(12) {
                     val (w, h) = aligned(caps, scale)
                     if (w >= 64 && h >= 64 && caps.isSizeSupported(w, h) &&
-                        runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(true)
+                        runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(false)
                     ) {
                         return EncoderChoice(name, w, h, fps)
                     }

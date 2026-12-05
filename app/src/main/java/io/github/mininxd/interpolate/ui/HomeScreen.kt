@@ -110,6 +110,7 @@ import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.ModeFamily
 import io.github.mininxd.interpolate.engine.OutputCodec
 import io.github.mininxd.interpolate.engine.StabilizeMethod
+import io.github.mininxd.interpolate.engine.StabilizeSmooth
 import io.github.mininxd.interpolate.engine.Stage
 import io.github.mininxd.interpolate.engine.ai.AiModel
 import io.github.mininxd.interpolate.engine.ai.FaceModel
@@ -253,9 +254,11 @@ fun HomeScreen(viewModel: MainViewModel) {
                         lastFaceBackend = ui.lastFaceBackend,
                         onFaceEnhance = viewModel::setFaceEnhance,
                         stabilize = ui.stabilize,
+                        stabilizeSmooth = ui.stabilizeSmooth,
                         stabModelReady = ui.stabModelReady,
                         lastStabBackend = ui.lastStabBackend,
                         onStabilize = viewModel::setStabilize,
+                        onStabilizeSmooth = viewModel::setStabilizeSmooth,
                         hevcAvailable = ui.hevcAvailable,
                         modelsReady = ui.modelsReady,
                         lastBackend = ui.lastBackend,
@@ -496,9 +499,11 @@ private fun OptionsCard(
     lastFaceBackend: String?,
     onFaceEnhance: (Boolean) -> Unit,
     stabilize: StabilizeMethod,
+    stabilizeSmooth: StabilizeSmooth,
     stabModelReady: Boolean,
     lastStabBackend: String?,
     onStabilize: (StabilizeMethod) -> Unit,
+    onStabilizeSmooth: (StabilizeSmooth) -> Unit,
     hevcAvailable: Boolean,
     modelsReady: Set<AiModel>,
     lastBackend: Map<AiModel, String>,
@@ -587,10 +592,12 @@ private fun OptionsCard(
             Spacer(Modifier.height(18.dp))
             StabilizeSection(
                 stabilize = stabilize,
+                stabilizeSmooth = stabilizeSmooth,
                 modelReady = stabModelReady,
                 lastBackend = lastStabBackend,
                 enabled = enabled,
                 onStabilize = onStabilize,
+                onStabilizeSmooth = onStabilizeSmooth,
             )
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.codec_title), style = MaterialTheme.typography.titleMedium)
@@ -774,10 +781,12 @@ private fun FaceEnhanceSection(
 @Composable
 private fun StabilizeSection(
     stabilize: StabilizeMethod,
+    stabilizeSmooth: StabilizeSmooth,
     modelReady: Boolean,
     lastBackend: String?,
     enabled: Boolean,
     onStabilize: (StabilizeMethod) -> Unit,
+    onStabilizeSmooth: (StabilizeSmooth) -> Unit,
 ) {
     val context = LocalContext.current
     val model = StabModel.DEFAULT
@@ -794,21 +803,50 @@ private fun StabilizeSection(
         options = listOf(
             StabilizeMethod.OFF to stringResource(R.string.upscale_off),
             StabilizeMethod.GPU to stringResource(R.string.stab_gpu),
+            StabilizeMethod.GPU_HOMOGRAPHY to stringResource(R.string.stab_gpu_homography),
             StabilizeMethod.AI to stringResource(R.string.stab_ai),
+            StabilizeMethod.AI_MESH to stringResource(R.string.stab_ai_mesh),
         ),
         selected = stabilize,
         enabled = enabled,
         onSelect = onStabilize,
     )
-    AnimatedVisibility(stabilize != StabilizeMethod.OFF) {
+    AnimatedVisibility(stabilize.isOn) {
         Column {
             Spacer(Modifier.height(6.dp))
             Text(
-                stringResource(if (stabilize == StabilizeMethod.AI) R.string.stab_desc_ai else R.string.stab_desc_gpu),
+                stringResource(
+                    when (stabilize) {
+                        StabilizeMethod.GPU -> R.string.stab_desc_gpu
+                        StabilizeMethod.GPU_HOMOGRAPHY -> R.string.stab_desc_gpu_homography
+                        StabilizeMethod.AI -> R.string.stab_desc_ai
+                        StabilizeMethod.AI_MESH -> R.string.stab_desc_ai_mesh
+                        StabilizeMethod.OFF -> R.string.stab_desc_gpu
+                    },
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (stabilize == StabilizeMethod.AI) {
+            Spacer(Modifier.height(12.dp))
+            Text(stringResource(R.string.stab_smooth_title), style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            ConnectedChoice(
+                options = listOf(
+                    StabilizeSmooth.WEAK to stringResource(R.string.stab_smooth_weak),
+                    StabilizeSmooth.NORMAL to stringResource(R.string.stab_smooth_normal),
+                    StabilizeSmooth.STRONG to stringResource(R.string.stab_smooth_strong),
+                ),
+                selected = stabilizeSmooth,
+                enabled = enabled,
+                onSelect = onStabilizeSmooth,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.stab_smooth_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (stabilize.usesAiFlow) {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
@@ -1452,11 +1490,15 @@ private fun DoneCard(done: JobState.Done, onOpen: () -> Unit, onShare: () -> Uni
                 Spacer(Modifier.height(8.dp))
                 BackendPill(stringResource(R.string.face_enhanced_with, done.faceBackend ?: "?"))
             }
-            if (done.stabilize != StabilizeMethod.OFF) {
+            if (done.stabilize.isOn) {
                 Spacer(Modifier.height(8.dp))
                 BackendPill(
-                    if (done.stabilize == StabilizeMethod.AI) stringResource(R.string.stabilized_ai, done.stabBackend ?: "?")
-                    else stringResource(R.string.stabilized_gpu),
+                    when (done.stabilize) {
+                        StabilizeMethod.GPU_HOMOGRAPHY -> stringResource(R.string.stabilized_gpu_homography)
+                        StabilizeMethod.AI -> stringResource(R.string.stabilized_ai, done.stabBackend ?: "?")
+                        StabilizeMethod.AI_MESH -> stringResource(R.string.stabilized_ai_mesh, done.stabBackend ?: "?")
+                        else -> stringResource(R.string.stabilized_gpu)
+                    },
                 )
             }
             if (done.downscaled) {

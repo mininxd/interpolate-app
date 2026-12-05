@@ -20,6 +20,7 @@ import io.github.mininxd.interpolate.engine.InterpolationMode
 import io.github.mininxd.interpolate.engine.InterpolationOptions
 import io.github.mininxd.interpolate.engine.OutputCodec
 import io.github.mininxd.interpolate.engine.StabilizeMethod
+import io.github.mininxd.interpolate.engine.StabilizeSmooth
 import io.github.mininxd.interpolate.engine.TargetFps
 import io.github.mininxd.interpolate.engine.OutputStore
 import io.github.mininxd.interpolate.engine.Stage
@@ -40,8 +41,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
     /** Original frame rate, no upscale, stabilization on: a stabilization-only job. */
     private val stabilizeOnly = upscaleOnly &&
         inputData.getString(KEY_UPSCALE) == UpscaleFactor.OFF.name &&
-        (inputData.getString(KEY_STABILIZE) == StabilizeMethod.GPU.name ||
-            inputData.getString(KEY_STABILIZE) == StabilizeMethod.AI.name)
+        runCatching { StabilizeMethod.valueOf(inputData.getString(KEY_STABILIZE)!!) }.getOrDefault(StabilizeMethod.OFF).isOn
     private var stage = Stage.PROCESSING
     private var backendLabel: String? = null
 
@@ -61,6 +61,8 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
             faceEnhance = inputData.getBoolean(KEY_FACE_ENHANCE, false),
             stabilize = runCatching { StabilizeMethod.valueOf(inputData.getString(KEY_STABILIZE)!!) }
                 .getOrDefault(StabilizeMethod.OFF),
+            stabilizeSmooth = runCatching { StabilizeSmooth.valueOf(inputData.getString(KEY_STAB_SMOOTH)!!) }
+                .getOrDefault(StabilizeSmooth.DEFAULT),
         )
 
         runCatching { setForeground(foregroundInfo(0, indeterminate = true)) }
@@ -183,6 +185,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
         const val KEY_FACE_ENHANCE = "face_enhance"
         const val KEY_FACE_BACKEND = "face_backend"
         const val KEY_STABILIZE = "stabilize"
+        const val KEY_STAB_SMOOTH = "stab_smooth"
         const val KEY_STAB_BACKEND = "stab_backend"
         const val KEY_MODEL_NAME = "model_name"
         const val KEY_PROGRESS = "progress"
@@ -214,6 +217,7 @@ class InterpolateWorker(context: Context, params: WorkerParameters) : CoroutineW
                         KEY_UPSCALE_MODEL to options.upscaleModel.name,
                         KEY_FACE_ENHANCE to options.faceEnhance,
                         KEY_STABILIZE to options.stabilize.name,
+                        KEY_STAB_SMOOTH to options.stabilizeSmooth.name,
                         KEY_DISPLAY_FPS to displayFps,
                     ),
                 )

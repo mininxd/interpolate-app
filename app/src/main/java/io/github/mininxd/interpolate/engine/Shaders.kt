@@ -58,6 +58,64 @@ void main() {
 }
 """
 
+
+    /**
+     * Like [VERTEX], but the transformed coordinate is passed as a homogeneous vec4 so the
+     * fragment shader can divide by w. Required for a 3x3 homography; a similarity/affine
+     * matrix has w = 1 and is unchanged.
+     */
+    const val VERTEX_HOMOG = """
+attribute vec4 aPosition;
+attribute vec4 aTexCoord;
+uniform mat4 uTexMatrix;
+varying vec4 vH;
+void main() {
+    gl_Position = aPosition;
+    vH = uTexMatrix * aTexCoord;
+}
+"""
+
+    const val COPY_OES_HOMOG = """#extension GL_OES_EGL_image_external : require
+$PRECISION
+varying vec4 vH;
+uniform samplerExternalOES uTex;
+void main() {
+    vec2 uv = vH.xy / max(abs(vH.w), 1.0e-6);
+    gl_FragColor = vec4(texture2D(uTex, uv).rgb, 1.0);
+}
+"""
+
+    /**
+     * Mesh warp of an OES texture. [uMesh] is a small RG texture holding source UVs packed as
+     * `uv * 0.5 + 0.25` (so values slightly outside 0..1 survive an 8-bit upload). Output UV
+     * selects a grid location; bilinear filtering interpolates the source UV, then [uTexMatrix]
+     * (the decoder transform) is applied with a perspective divide.
+     */
+    /** Passes the quad UV through unchanged (the fragment shader applies the warp). */
+    const val VERTEX_PASS = """
+attribute vec4 aPosition;
+attribute vec4 aTexCoord;
+varying vec2 vUv;
+void main() {
+    gl_Position = aPosition;
+    vUv = aTexCoord.xy;
+}
+"""
+
+    const val COPY_OES_MESH = """#extension GL_OES_EGL_image_external : require
+$PRECISION
+varying vec2 vUv;
+uniform samplerExternalOES uTex;
+uniform sampler2D uMesh;
+uniform mat4 uTexMatrix;
+void main() {
+    vec2 stored = texture2D(uMesh, vUv).rg * 2.0 - 0.5;
+    vec4 oes = uTexMatrix * vec4(stored, 0.0, 1.0);
+    vec2 uv = oes.xy / max(abs(oes.w), 1.0e-6);
+    gl_FragColor = vec4(texture2D(uTex, uv).rgb, 1.0);
+}
+"""
+
     /** 4 bilinear taps ≈ a 4x4 box filter, converted to Rec.709 luma. */
     const val LUMA_DOWN = """$PRECISION
 varying vec2 vUv;

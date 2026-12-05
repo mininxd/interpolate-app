@@ -21,7 +21,7 @@ internal enum class AiLayer { PREV, NEXT, AI }
  * @param aiWidth   network input width for AI modes (0 otherwise)
  * @param aiHeight  network input height for AI modes (0 otherwise)
  * @param stabilize when true, [ingest] first warps the decoder frame by the correction set
- *                  with [setStabCorrection] into a same-size buffer, which then feeds the ring
+ *                  with [setStabWarp] into a same-size buffer, which then feeds the ring
  */
 internal class FrameRenderer(
     private val srcWidth: Int,
@@ -64,6 +64,8 @@ internal class FrameRenderer(
 
     private val copyProgram = prog(Shaders.COPY_OES)
     private val plainCopyProgram = if (stabilize) prog(Shaders.COPY_PLAIN) else 0
+    private val stabHomogProgram = if (stabilize) GlUtil.program(Shaders.VERTEX_HOMOG, Shaders.COPY_OES_HOMOG).also { programs += it } else 0
+    private val stabMeshProgram = if (stabilize) GlUtil.program(Shaders.VERTEX_PASS, Shaders.COPY_OES_MESH).also { programs += it } else 0
     private val compositeProgram = prog(Shaders.COMPOSITE)
     private val adaptiveProgram = if (usesAdaptive) prog(Shaders.COMPOSITE_ADAPTIVE) else 0
     private val obmcProgram = if (usesObmc) prog(Shaders.COMPOSITE_OBMC) else 0
@@ -100,11 +102,18 @@ internal class FrameRenderer(
 
     // Stabilization: the decoder frame is warped into this same-size buffer before ingest.
     private val stabBuffer = if (stabilize) target(srcWidth, srcHeight) else null
-    private var stabCorrection: FloatArray? = null
+    private var stabWarp: StabWarp? = null
+    private val meshTexture: Int = if (stabilize) createTexture(StabilizationMath.MESH_COLS + 1, StabilizationMath.MESH_ROWS + 1) else 0
+    private val meshPixels: ByteBuffer? = if (stabilize) {
+        val n = (StabilizationMath.MESH_COLS + 1) * (StabilizationMath.MESH_ROWS + 1)
+        ByteBuffer.allocateDirect(n * 4).order(ByteOrder.nativeOrder())
+    } else {
+        null
+    }
 
-    /** Sets the warp applied to the next ingested frame (a matrix from StabilizationMath). */
-    fun setStabCorrection(matrix: FloatArray) {
-        stabCorrection = matrix
+    /** Sets the warp applied to the next ingested frame. */
+    fun setStabWarp(warp: StabWarp) {
+        stabWarp = warp
     }
 
     // Coarse block matching (Motion, Motion HQ, AI detail transfer).
@@ -190,14 +199,29 @@ internal class FrameRenderer(
     fun ingest(texMatrix: FloatArray) {
         val stab = stabBuffer
         if (stab != null) {
-            // Warp first: the correction (stored-frame UV space) is composed over the decoder's
-            // own transform, correction ∘ texMatrix, and the result becomes the ingested frame.
-            val combined = FloatArray(16)
-            android.opengl.Matrix.multiplyMM(combined, 0, stabCorrection ?: GlUtil.IDENTITY, 0, texMatrix, 0)
+            // Stored-frame colour at s is OES(texMatrix · s). The warp W maps output p to
+            // stored-frame s = W(p), so the OES coordinate is texMatrix · W(p).
+            // That is texMatrix * W, NOT W * texMatrix: a Y-flip in texMatrix would otherwise
+            // reverse the sign of a vertical correction.
             stab.bind()
-            GLES20.glUseProgram(copyProgram)
-            bindTexture(copyProgram, "uTex", 0, oesTexture, external = true)
-            draw(copyProgram, combined)
+            when (val warp = stabWarp) {
+                is StabWarp.Mesh -> {
+                    uploadMesh(warp)
+                    GLES20.glUseProgram(stabMeshProgram)
+                    bindTexture(stabMeshProgram, "uTex", 0, oesTexture, external = true)
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, meshTexture)
+                    GLES20.glUniform1i(loc(stabMeshProgram, "uMesh"), 1)
+                    draw(stabMeshProgram, texMatrix)
+                }
+                is StabWarp.Matrix, null -> {
+                    val combined = FloatArray(16)
+                    android.opengl.Matrix.multiplyMM(combined, 0, texMatrix, 0, (warp as? StabWarp.Matrix)?.matrix ?: GlUtil.IDENTITY, 0)
+                    GLES20.glUseProgram(stabHomogProgram)
+                    bindTexture(stabHomogProgram, "uTex", 0, oesTexture, external = true)
+                    draw(stabHomogProgram, combined)
+                }
+            }
             frames[next].bind()
             GLES20.glUseProgram(plainCopyProgram)
             bindTexture(plainCopyProgram, "uTex", 0, stab.texture)
@@ -623,6 +647,32 @@ internal class FrameRenderer(
         GLES20.glUniform1i(loc(program, name), unit)
     }
 
+    /** Packs source UVs as `uv * 0.5 + 0.25` into an RG8 texture so the shader can bilinear-filter them. */
+    private fun uploadMesh(mesh: StabWarp.Mesh) {
+        val buf = meshPixels!!
+        buf.clear()
+        val expected = (mesh.cols + 1) * (mesh.rows + 1)
+        check(mesh.uv.size >= expected * 2) { "mesh uv short" }
+        for (i in 0 until expected) {
+            val u = (mesh.uv[i * 2] * 0.5f + 0.25f).coerceIn(0f, 1f)
+            val v = (mesh.uv[i * 2 + 1] * 0.5f + 0.25f).coerceIn(0f, 1f)
+            buf.put((u * 255f + 0.5f).toInt().toByte())
+            buf.put((v * 255f + 0.5f).toInt().toByte())
+            buf.put(0)
+            buf.put(-1)
+        }
+        buf.position(0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, meshTexture)
+        GLES20.glTexSubImage2D(
+            GLES20.GL_TEXTURE_2D, 0, 0, 0, mesh.cols + 1, mesh.rows + 1,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf,
+        )
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+    }
+
     private fun draw(program: Int, texMatrix: FloatArray = GlUtil.IDENTITY) {
         GLES20.glUniformMatrix4fv(loc(program, "uTexMatrix"), 1, false, texMatrix, 0)
         quad.position(0)
@@ -638,6 +688,7 @@ internal class FrameRenderer(
         targets.forEach { it.release() }
         programs.forEach { GLES20.glDeleteProgram(it) }
         if (aiTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(aiTexture), 0)
+        if (meshTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(meshTexture), 0)
         GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0)
     }
 

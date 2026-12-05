@@ -20,9 +20,9 @@
 - **AI on the NPU** — RIFE and FILM run through [LiteRT](https://ai.google.dev/edge/litert) (`CompiledModel` API). The app tries the **NPU** first (Qualcomm, MediaTek and Google Tensor runtimes are bundled), then the **GPU**, then the **CPU**, and shows which one is actually running.
 - **Optional upscaling (Experimental)** — Off / 2× / 4× after interpolation, or upscale-only at the original frame rate. Four models to pick from (Real-ESRGAN and RealCUGAN-Pro), downloaded on first use. See [Upscaling](#-upscaling-experimental).
 - **Optional GFPGAN face enhancement (Experimental)** — restores the largest detected face in every output frame. One-time 431 MB download, very slow. See [Face enhancement](#-face-enhancement-experimental).
-- **Optional video stabilization (Experimental)** — a two-pass camera-shake remover: GPU block matching or a SpyNet optical-flow network (AI) measures the camera path, the path is smoothed, and every frame is warped back onto it with a 10% centre crop. Works on its own at the original frame rate or combined with interpolation and upscaling. See [Video stabilization](#-video-stabilization-experimental).
+- **Optional video stabilization (Experimental)** — a two-pass camera-shake remover. Four methods: **GPU** and **AI** fit a similarity (translation, rotation and scale); **GPU Homography** fits a perspective; **AI Mesh** warps an 8×8 grid from the same SpyNet flow. A Weak / Normal / Strong Gaussian smooths the path, and every frame is warped back onto it with a 10% centre crop. Works on its own at the original frame rate or combined with interpolation and upscaling. See [Video stabilization](#-video-stabilization-experimental).
 - **In-app updates** — *Check for updates* in the ⋮ menu reads the latest GitHub release, shows its notes, downloads the APK inside the app, verifies it against the release's `SHA256SUMS.txt` and hands it to the Android installer. Optional automatic check on launch.
-- **Tweak and re-run** — after a job finishes, changing any setting (frame rate, mode, quality, codec or upscale) clears the result card and brings back the *Interpolate to N fps* / *Upscale N×* button for the same video. The saved file stays in `Movies/Interpolate`.
+- **Tweak and re-run** — after a job finishes, changing any setting (frame rate, mode, quality, codec, upscale, stabilize or smoothing) clears the result card and brings back the *Interpolate to N fps* / *Upscale N×* button for the same video. The saved file stays in `Movies/Interpolate`.
 - **Hardware all the way** — `MediaCodec` decode → OpenGL ES 2.0 shaders → `MediaCodec` encode. No FFmpeg.
 - **H.264 or HEVC** output (HEVC is offered only when your device has an encoder for it).
 - **Original audio kept** — the audio track is copied bit-for-bit (passthrough), interleaved with the new video.
@@ -95,17 +95,19 @@ The model is the fp16 LiteRT export from [litert-community/GFPGAN-v1.4-LiteRT](h
 
 ## 🎥 Video stabilization (Experimental)
 
-An optional **Stabilize** section sits below Face Enhance, with three choices: **Off**, **GPU** and **AI**. Stabilization is a **two-pass** process:
+An optional **Stabilize** section sits below Face Enhance, with five choices: **Off**, **GPU**, **GPU Homography**, **AI** and **AI Mesh**, plus a **Smoothing** control (**Weak** ~0.5 s, **Normal** ~1 s, **Strong** ~2 s). Stabilization is a **two-pass** process:
 
-1. **Analysis pass.** The video is decoded a second time, before the encoder is even set up, and the global camera motion between consecutive frames is estimated — translation, rotation and scale, fitted robustly from the motion field (median + least squares with one outlier-rejection round). The per-frame motions are accumulated into a camera trajectory, which is smoothed with a centred Gaussian average over about one second.
-2. **Warp pass.** The normal pipeline then runs unchanged, except that each decoded frame is first warped by its correction — the difference between the smoothed and the original trajectory — as it is ingested. The output samples the source with a zoom of about 1/0.9 plus the correction, so the visible frame is the centre 90% of the source and the warped edges never show.
+1. **Analysis pass.** The video is decoded a second time, before the encoder is even set up, and motion between consecutive frames is estimated from a motion field. Increments are **composed** into a trajectory (similarities about the frame centre, or a homography / mesh), which is smoothed with a centred Gaussian. The window length is the smoothing setting. At the clip ends the slope is a least-squares fit over one window of samples, so a steady pan stays a ramp and a shake is not mistaken for one.
+2. **Warp pass.** The normal pipeline then runs unchanged, except that each decoded frame is first warped by its correction — the difference between the smoothed and the original trajectory — as it is ingested. Rotation is applied in **pixel** space (so a 16:9 frame is not sheared). The output samples the source with a zoom of about 1/0.9 plus the correction, so the visible frame is the centre 90% of the source and the warped edges never show. If a correction would sample outside the frame, it is shrunk until the corners fit, or falls back to the crop alone.
 
-The two methods differ only in how the motion field is measured:
+The methods differ in how the motion field is measured and how it is fitted:
 
-- **GPU** reuses the interpolation Block Matching machinery at 1/8 resolution (luma downscale, ±5-texel search, reliability-weighted smoothing) and reads the low-res motion field back for the fit. No download, no extra memory.
-- **AI** runs a [SpyNet](https://github.com/sniklaus/pytorch-spynet) optical-flow network at 320×256 through LiteRT with the usual **NPU → GPU → GPU + CPU → CPU** fallback, and samples the dense flow field for the same robust fit. The model is downloaded once on first use and checked against a pinned SHA-256; its exact file is pinned in `ai/StabModel.kt`. SpyNet weights are research weights; see the license note there.
+- **GPU** reuses the interpolation Block Matching machinery at 1/8 resolution (luma downscale, ±5-texel search, reliability-weighted smoothing), then fits a robust similarity (median gate, least squares, one outlier-rejection round). No download, no extra memory.
+- **GPU Homography** uses the same GPU motion field, fitted as a robust homography (RANSAC + normalized DLT) so a slight plane / perspective change can be followed. The four frame-corner paths are smoothed and a perspective warp is applied in the fragment shader.
+- **AI** runs a [SpyNet](https://github.com/sniklaus/pytorch-spynet) optical-flow network at 320×256 through LiteRT with the usual **NPU → GPU → GPU + CPU → CPU** fallback, and samples the dense flow field for the same similarity fit as **GPU**. The model is downloaded once on first use and checked against a pinned SHA-256; its exact file is pinned in `ai/StabModel.kt`. SpyNet weights are research weights; see the license note there.
+- **AI Mesh** uses the same SpyNet flow, kept as an 8×8 mesh (median of nearby samples at each node) instead of one global similarity, which can follow motion that is not the same across the frame (parallax). The mesh is uploaded as a small texture and the frame is warped in the fragment shader. No extra model download.
 
-Stabilization combines with everything else: pick **Original** as the frame rate with no upscale for a stabilization-only job, or turn it on alongside interpolation and upscaling. Audio, timestamps and resolution behaviour are unchanged. The analysis pass decodes the whole video once extra, so stabilized jobs take noticeably longer, and the 10% crop is always applied while stabilization is on — moving subjects that dominate the frame can also pull the fit, since the estimate is a single global motion per frame pair.
+Stabilization combines with everything else: pick **Original** as the frame rate with no upscale for a stabilization-only job, or turn it on alongside interpolation and upscaling. Audio, timestamps and resolution behaviour are unchanged. The analysis pass decodes the whole video once extra, so stabilized jobs take noticeably longer, and the 10% crop is always applied while stabilization is on. A large moving subject can still bias a global fit (**GPU**, **GPU Homography**, **AI**); **AI Mesh** is more tolerant of parallax but can still be pulled by a dominant moving object.
 
 ## 🔄 Updates
 
@@ -156,7 +158,7 @@ flowchart LR
     B -->|video samples| C[MediaCodec decoder<br/>hardware]
     B -->|audio samples| M
     C -->|Surface| D[SurfaceTexture<br/>OES texture]
-    D -->|stabilize on| WP[Warp by correction<br/>affine + centre 90% crop]
+    D -->|stabilize on| WP[Warp by correction<br/>similarity / homography / mesh<br/>+ centre 90% crop]
     WP --> E
     D --> E[RGBA frame ring<br/>prev / next + PTS]
     E --> F[Motion / flow / phase passes<br/>or AI network on LiteRT]
@@ -267,7 +269,8 @@ app/src/main/java/io/github/mininxd/interpolate/
 │   ├── Shaders.kt             # GLSL ES 1.00 shaders
 │   ├── Upscaler.kt            # tile-based super-resolution pass into the encoder surface (per-model tile/scale, two-pass when the requested factor exceeds the model's native scale)
 │   ├── FaceEnhancer.kt        # GFPGAN pass: ML Kit largest face, eye-landmark crop, restore, feathered paste-back
-│   ├── Stabilizer.kt          # stabilization: analysis pass (GPU block matching or SpyNet flow), robust affine fit, trajectory smoothing, per-frame warp matrices
+│   ├── Stabilizer.kt          # stabilization analysis pass (GPU block matching or SpyNet flow) and per-frame warp selection
+│   ├── StabilizationMath.kt   # similarity / homography / mesh fits, path composition, Gaussian smoothing, sampling warps (no Android deps)
 │   ├── ai/AiModel.kt          # interpolation model URLs, SHA-256, input sizes, licenses
 │   ├── ai/UpscaleModel.kt     # super-resolution models (per-model tile/scale) and the Off / 2× / 4× factor
 │   ├── ai/FaceModel.kt        # face restoration model (GFPGAN) URL, SHA-256, license
@@ -302,7 +305,7 @@ app/src/main/java/io/github/mininxd/interpolate/
 - The APK is larger than a shader-only app (about 17 MB) because it ships LiteRT and the NPU runtimes; the AI models themselves are downloaded only when used.
 - Upscaling is very slow without a supported NPU (seconds to minutes per frame) and heats the phone; running it together with an AI interpolation mode needs memory for both models (the app checks before starting). The emulator has no usable GPU for these models, so they run on its CPU there.
 - Face enhancement is even slower (one 431 MB GFPGAN restoration per output frame), detects faces with ML Kit, enhances only the largest face, and uses a simplified eye-landmark crop instead of a full landmark similarity warp, so quality varies and profile or partly hidden faces are skipped.
-- Stabilization decodes the whole video a second time for its analysis pass, always crops to the centre 90% while it is on, and fits a single global camera motion per frame pair — a large moving subject can bias the fit, and rolling-shutter wobble within a frame is not corrected. The AI (SpyNet) method is experimental and depends on the converted model pinned in `StabModel.kt`.
+- Stabilization decodes the whole video a second time for its analysis pass and always crops to the centre 90% while it is on. **GPU**, **GPU Homography** and **AI** fit a single global motion per frame pair, so a large moving subject can bias the fit; **AI Mesh** follows an 8×8 field and handles parallax better, but a dominant moving object can still pull individual nodes. Rolling-shutter wobble within a frame is not corrected. The path smoother is a Gaussian, not an L1 / constant-velocity path, so very slow residual drift can remain. The AI methods are experimental and depend on the converted SpyNet model pinned in `StabModel.kt`.
 - HDR / 10-bit sources are processed through an 8-bit RGBA path (output is SDR).
 - Audio is copied only if its codec is supported by the MP4 muxer (AAC, AMR, Opus…); otherwise the video is saved without audio and the app tells you.
 - The output always keeps the source resolution (times the upscale factor). When no encoder can sustain that size at the chosen frame rate, the encoder is configured at the highest rate it supports for the size and the frame timing comes from the per-frame timestamps, so the file keeps both its resolution and its frame rate — encoding just takes longer. The output is downscaled only when the size itself is beyond every encoder on the device, and the app tells you before and after the job when that happens.
