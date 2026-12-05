@@ -68,7 +68,6 @@ sealed interface JobState {
         val sourceHeight: Int,
         val targetFps: Int,
         val audioSkipped: Boolean,
-        /** Null when only upscaling (no interpolation). */
         val mode: InterpolationMode?,
         val backend: String?,
         val upscale: UpscaleFactor = UpscaleFactor.OFF,
@@ -147,6 +146,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?.let { runCatching { UpscaleFactor.valueOf(it) }.getOrNull() } ?: UpscaleFactor.OFF,
             upscaleModel = prefs.getString(PREF_UPSCALE_MODEL, null)
                 ?.let { runCatching { UpscaleModel.valueOf(it) }.getOrNull() } ?: UpscaleModel.DEFAULT,
+            targetFps = TargetFps.sanitize(prefs.getInt(PREF_TARGET_FPS, TargetFps.DEFAULT)),
             faceEnhance = prefs.getBoolean(PREF_FACE_ENHANCE, false),
             stabilize = prefs.getString(PREF_STABILIZE, null)
                 ?.let { runCatching { StabilizeMethod.valueOf(it) }.getOrNull() } ?: StabilizeMethod.OFF,
@@ -348,19 +348,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(codec = codec) }
     }
     fun setTargetFps(fps: Int) {
-        if (_ui.value.targetFps != fps) dismissFinished()
-        _ui.update { it.copy(targetFps = fps) }
+        val value = TargetFps.sanitize(fps)
+        if (_ui.value.targetFps != value) dismissFinished()
+        prefs.edit().putInt(PREF_TARGET_FPS, value).apply()
+        _ui.update { it.copy(targetFps = value) }
     }
     fun setUpscale(factor: UpscaleFactor) {
         if (_ui.value.upscale != factor) dismissFinished()
         prefs.edit().putString(PREF_UPSCALE, factor.name).apply()
-        _ui.update {
-            // "Original" frame rate needs something to do: an upscale factor or stabilization.
-            val fps = if (factor == UpscaleFactor.OFF && it.stabilize == StabilizeMethod.OFF &&
-                it.targetFps == TargetFps.ORIGINAL
-            ) TargetFps.DEFAULT else it.targetFps
-            it.copy(upscale = factor, targetFps = fps)
-        }
+        _ui.update { it.copy(upscale = factor) }
     }
     fun setUpscaleModel(model: UpscaleModel) {
         if (_ui.value.upscaleModel != model) dismissFinished()
@@ -375,13 +371,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setStabilize(value: StabilizeMethod) {
         if (_ui.value.stabilize != value) dismissFinished()
         prefs.edit().putString(PREF_STABILIZE, value.name).apply()
-        _ui.update {
-            // Same rule as in setUpscale: Original with nothing to do is not a valid job.
-            val fps = if (value == StabilizeMethod.OFF && it.upscale == UpscaleFactor.OFF &&
-                it.targetFps == TargetFps.ORIGINAL
-            ) TargetFps.DEFAULT else it.targetFps
-            it.copy(stabilize = value, targetFps = fps)
-        }
+        _ui.update { it.copy(stabilize = value) }
     }
     fun setStabilizeSmooth(value: StabilizeSmooth) {
         if (_ui.value.stabilizeSmooth != value) dismissFinished()
@@ -413,7 +403,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 stabilize = state.stabilize,
                 stabilizeSmooth = state.stabilizeSmooth,
             ),
-            TargetFps.effective(state.targetFps, video.fps),
+            TargetFps.sanitize(state.targetFps),
         )
     }
 
@@ -444,6 +434,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val PREFS = "interpolate"
         const val PREF_DISMISSED_JOB = "dismissed_job"
         const val PREF_MODE = "mode"
+        const val PREF_TARGET_FPS = "target_fps"
         const val PREF_HIGH_QUALITY = "high_quality"
         const val PREF_BACKEND = "backend_"
         const val PREF_UPSCALE = "upscale"
@@ -484,7 +475,7 @@ private fun WorkInfo.toJobState(): JobState = when (state) {
             height = outputData.getInt(InterpolateWorker.KEY_OUT_HEIGHT, 0),
             sourceWidth = outputData.getInt(InterpolateWorker.KEY_SRC_WIDTH, 0),
             sourceHeight = outputData.getInt(InterpolateWorker.KEY_SRC_HEIGHT, 0),
-            targetFps = outputData.getInt(InterpolateWorker.KEY_TARGET_FPS, TargetFps.DEFAULT),
+            targetFps = TargetFps.sanitize(outputData.getInt(InterpolateWorker.KEY_TARGET_FPS, TargetFps.DEFAULT)),
             audioSkipped = outputData.getBoolean(InterpolateWorker.KEY_AUDIO_SKIPPED, false),
             mode = outputData.getString(InterpolateWorker.KEY_MODE)
                 ?.let { runCatching { InterpolationMode.valueOf(it) }.getOrNull() },

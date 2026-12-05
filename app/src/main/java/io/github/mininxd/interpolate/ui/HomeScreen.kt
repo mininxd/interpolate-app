@@ -150,10 +150,7 @@ fun HomeScreen(viewModel: MainViewModel) {
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val busy = job is JobState.Queued || job is JobState.Running
-    val upscaleOnly = ui.targetFps == TargetFps.ORIGINAL
-    val stabilizeOnly = upscaleOnly && ui.upscale == UpscaleFactor.OFF &&
-        ui.stabilize != StabilizeMethod.OFF
-    val displayFps = TargetFps.effective(ui.targetFps, ui.video?.fps)
+    val displayFps = TargetFps.sanitize(ui.targetFps)
 
     val interceptBack = busy ||
         job is JobState.Done || job is JobState.Failed || job is JobState.Cancelled ||
@@ -226,7 +223,7 @@ fun HomeScreen(viewModel: MainViewModel) {
                         1 -> PickCard(ui.probeError, pickFromGallery, pickFromFiles)
                         else -> if (video != null) {
                             VideoCard(
-                                video, ui.thumbnail, displayFps, ui.upscale, upscaleOnly,
+                                video, ui.thumbnail, displayFps, ui.upscale,
                                 enabled = !busy, onChange = pickFromGallery, onClear = viewModel::reset,
                             )
                         }
@@ -242,7 +239,6 @@ fun HomeScreen(viewModel: MainViewModel) {
                         targetFps = ui.targetFps,
                         sourceWidth = ui.video!!.width,
                         sourceHeight = ui.video!!.height,
-                        sourceFps = ui.video!!.fps,
                         upscale = ui.upscale,
                         upscaleModel = ui.upscaleModel,
                         upscaleModelsReady = ui.upscaleModelsReady,
@@ -274,17 +270,12 @@ fun HomeScreen(viewModel: MainViewModel) {
                 item(key = "job") {
                     Box(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
                         when (val j = job) {
-                            JobState.Idle -> StartButton(
-                                displayFps,
-                                if (upscaleOnly && ui.upscale != UpscaleFactor.OFF) ui.upscale.factor else 0,
-                                stabilizeOnly,
-                                onClick = start,
-                            )
-                            JobState.Queued -> ProgressCard(displayFps, upscaleOnly, null, 0f, -1, Stage.PROCESSING, null, null, null, viewModel::cancel)
+                            JobState.Idle -> StartButton(displayFps, onClick = start)
+                            JobState.Queued -> ProgressCard(displayFps, null, 0f, -1, Stage.PROCESSING, null, null, null, viewModel::cancel)
                             is JobState.Running -> ProgressCard(
-                                displayFps, upscaleOnly, j.progress, j.renderFps, j.etaSeconds, j.stage, j.backend, j.upscaleBackend,
+                                displayFps, j.progress, j.renderFps, j.etaSeconds, j.stage, j.backend, j.upscaleBackend,
                                 j.modelName, viewModel::cancel,
-                                stabilizeOnly = stabilizeOnly, stabBackend = j.stabBackend,
+                                stabBackend = j.stabBackend,
                             )
                             is JobState.Done -> DoneCard(
                                 j,
@@ -399,7 +390,6 @@ private fun VideoCard(
     thumbnail: android.graphics.Bitmap?,
     targetFps: Int,
     upscale: UpscaleFactor,
-    upscaleOnly: Boolean,
     enabled: Boolean,
     onChange: () -> Unit,
     onClear: () -> Unit,
@@ -438,7 +428,7 @@ private fun VideoCard(
                 Text(
                     buildString {
                         val src = video.fps?.let { formatFps(it) } ?: "?"
-                        append(if (upscaleOnly) "$src fps" else "$src → $targetFps fps")
+                        append("$src → $targetFps fps")
                         if (upscale != UpscaleFactor.OFF) append(" · ${upscale.factor}×")
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -487,7 +477,6 @@ private fun OptionsCard(
     targetFps: Int,
     sourceWidth: Int,
     sourceHeight: Int,
-    sourceFps: Float?,
     upscale: UpscaleFactor,
     upscaleModel: UpscaleModel,
     upscaleModelsReady: Set<UpscaleModel>,
@@ -515,7 +504,7 @@ private fun OptionsCard(
     onTargetFps: (Int) -> Unit,
     onSettingChanged: () -> Unit,
 ) {
-    val fps = TargetFps.effective(targetFps, sourceFps)
+    val fps = TargetFps.sanitize(targetFps)
     val plan = remember(codec, fps, sourceWidth, sourceHeight, upscale) {
         VideoInterpolator.planOutput(codec, sourceWidth, sourceHeight, fps, upscale)
     }
@@ -531,20 +520,15 @@ private fun OptionsCard(
             Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
             ConnectedChoice(
-                options = buildList {
-                    if (upscale != UpscaleFactor.OFF || stabilize != StabilizeMethod.OFF) {
-                        add(TargetFps.ORIGINAL to stringResource(R.string.fps_original))
-                    }
-                    TargetFps.OPTIONS.forEach { add(it to stringResource(R.string.fps_option, it)) }
-                },
-                selected = targetFps,
+                options = TargetFps.OPTIONS.map { it to stringResource(R.string.fps_option, it) },
+                selected = fps,
                 enabled = enabled,
                 onSelect = onTargetFps,
             )
             if (willDownscale && plan != null) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    stringResource(R.string.fps_downscale_preview, plan.width, plan.height, targetFps),
+                    stringResource(R.string.fps_downscale_preview, plan.width, plan.height, fps),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -552,21 +536,7 @@ private fun OptionsCard(
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(10.dp))
-            if (targetFps == TargetFps.ORIGINAL) {
-                Text(
-                    stringResource(
-                        when {
-                            stabilize != StabilizeMethod.OFF && upscale != UpscaleFactor.OFF -> R.string.mode_off_note_stab_upscale
-                            stabilize != StabilizeMethod.OFF -> R.string.mode_off_note_stab
-                            else -> R.string.mode_off_note
-                        },
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                ModePicker(mode, modelsReady, lastBackend, highQuality, enabled, onMode, onHighQuality, onSettingChanged)
-            }
+            ModePicker(mode, modelsReady, lastBackend, highQuality, enabled, onMode, onHighQuality, onSettingChanged)
             Spacer(Modifier.height(18.dp))
             UpscaleSection(
                 upscale = upscale,
@@ -788,8 +758,6 @@ private fun StabilizeSection(
     onStabilize: (StabilizeMethod) -> Unit,
     onStabilizeSmooth: (StabilizeSmooth) -> Unit,
 ) {
-    val context = LocalContext.current
-    val model = StabModel.DEFAULT
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -799,69 +767,107 @@ private fun StabilizeSection(
         Tag(stringResource(R.string.experimental), MaterialTheme.colorScheme.tertiaryContainer, Icons.Rounded.Science)
     }
     Spacer(Modifier.height(10.dp))
-    ConnectedChoice(
-        options = listOf(
-            StabilizeMethod.OFF to stringResource(R.string.upscale_off),
-            StabilizeMethod.GPU to stringResource(R.string.stab_gpu),
-            StabilizeMethod.GPU_HOMOGRAPHY to stringResource(R.string.stab_gpu_homography),
-            StabilizeMethod.AI to stringResource(R.string.stab_ai),
-            StabilizeMethod.AI_MESH to stringResource(R.string.stab_ai_mesh),
-        ),
-        selected = stabilize,
-        enabled = enabled,
-        onSelect = onStabilize,
-    )
-    AnimatedVisibility(stabilize.isOn) {
-        Column {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                stringResource(
-                    when (stabilize) {
-                        StabilizeMethod.GPU -> R.string.stab_desc_gpu
-                        StabilizeMethod.GPU_HOMOGRAPHY -> R.string.stab_desc_gpu_homography
-                        StabilizeMethod.AI -> R.string.stab_desc_ai
-                        StabilizeMethod.AI_MESH -> R.string.stab_desc_ai_mesh
-                        StabilizeMethod.OFF -> R.string.stab_desc_gpu
-                    },
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(stringResource(R.string.stab_smooth_title), style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
-            ConnectedChoice(
-                options = listOf(
-                    StabilizeSmooth.WEAK to stringResource(R.string.stab_smooth_weak),
-                    StabilizeSmooth.NORMAL to stringResource(R.string.stab_smooth_normal),
-                    StabilizeSmooth.STRONG to stringResource(R.string.stab_smooth_strong),
-                ),
-                selected = stabilizeSmooth,
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        StabilizeMethod.entries.forEach { method ->
+            StabilizeRow(
+                method = method,
+                selected = method == stabilize,
+                stabilizeSmooth = stabilizeSmooth,
+                modelReady = modelReady,
+                lastBackend = lastBackend,
                 enabled = enabled,
-                onSelect = onStabilizeSmooth,
+                onClick = { onStabilize(method) },
+                onStabilizeSmooth = onStabilizeSmooth,
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                stringResource(R.string.stab_smooth_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (stabilize.usesAiFlow) {
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        lastBackend?.let { stringResource(R.string.backend_last, it) } ?: stringResource(R.string.backend_order),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+        }
+    }
+}
+
+private fun StabilizeMethod.labelRes(): Int = when (this) {
+    StabilizeMethod.OFF -> R.string.stab_off
+    StabilizeMethod.GPU -> R.string.stab_gpu
+    StabilizeMethod.GPU_HOMOGRAPHY -> R.string.stab_gpu_homography
+    StabilizeMethod.AI -> R.string.stab_ai
+    StabilizeMethod.AI_MESH -> R.string.stab_ai_mesh
+}
+
+private fun StabilizeMethod.descRes(): Int = when (this) {
+    StabilizeMethod.OFF -> R.string.stab_off_desc
+    StabilizeMethod.GPU -> R.string.stab_gpu_desc
+    StabilizeMethod.GPU_HOMOGRAPHY -> R.string.stab_gpu_homography_desc
+    StabilizeMethod.AI -> R.string.stab_ai_desc
+    StabilizeMethod.AI_MESH -> R.string.stab_ai_mesh_desc
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun StabilizeRow(
+    method: StabilizeMethod,
+    selected: Boolean,
+    stabilizeSmooth: StabilizeSmooth,
+    modelReady: Boolean,
+    lastBackend: String?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onStabilizeSmooth: (StabilizeSmooth) -> Unit,
+) {
+    val context = LocalContext.current
+    val corner by animateDpAsState(
+        targetValue = if (selected) 28.dp else 12.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "corner",
+    )
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(corner),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+            RadioButton(selected = selected, onClick = null, enabled = enabled)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(method.labelRes()), style = MaterialTheme.typography.titleSmall)
+                AnimatedVisibility(selected) {
+                    Column {
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(method.descRes()), style = MaterialTheme.typography.bodySmall)
+                        if (method.isOn) {
+                            Spacer(Modifier.height(8.dp))
+                            ConnectedChoice(
+                                options = listOf(
+                                    StabilizeSmooth.WEAK to stringResource(R.string.stab_smooth_weak),
+                                    StabilizeSmooth.NORMAL to stringResource(R.string.stab_smooth_normal),
+                                    StabilizeSmooth.STRONG to stringResource(R.string.stab_smooth_strong),
+                                ),
+                                selected = stabilizeSmooth,
+                                enabled = enabled,
+                                onSelect = onStabilizeSmooth,
+                            )
+                        }
+                        if (method.usesAiFlow) {
+                            val model = StabModel.DEFAULT
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    lastBackend?.let { stringResource(R.string.backend_last, it) }
+                                        ?: stringResource(R.string.backend_order),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                if (modelReady) stringResource(R.string.model_ready, model.license)
+                                else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.downloadBytes), model.license),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    if (modelReady) stringResource(R.string.model_ready, model.license)
-                    else stringResource(R.string.model_download, Formatter.formatShortFileSize(context, model.downloadBytes), model.license),
-                    style = MaterialTheme.typography.labelMedium,
-                )
             }
         }
     }
@@ -1330,7 +1336,7 @@ private fun <T> ConnectedChoice(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StartButton(targetFps: Int, upscaleOnlyFactor: Int, stabilizeOnly: Boolean, onClick: () -> Unit) {
+private fun StartButton(targetFps: Int, onClick: () -> Unit) {
     val height = ButtonDefaults.LargeContainerHeight
     Button(
         onClick = onClick,
@@ -1341,11 +1347,7 @@ private fun StartButton(targetFps: Int, upscaleOnlyFactor: Int, stabilizeOnly: B
         Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(ButtonDefaults.iconSizeFor(height)))
         Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
         Text(
-            when {
-                stabilizeOnly -> stringResource(R.string.start_stabilize)
-                upscaleOnlyFactor > 0 -> stringResource(R.string.start_upscale, upscaleOnlyFactor)
-                else -> stringResource(R.string.start, targetFps)
-            },
+            stringResource(R.string.start, targetFps),
             style = ButtonDefaults.textStyleFor(height),
         )
     }
@@ -1355,7 +1357,6 @@ private fun StartButton(targetFps: Int, upscaleOnlyFactor: Int, stabilizeOnly: B
 @Composable
 private fun ProgressCard(
     targetFps: Int,
-    upscaleOnly: Boolean,
     progress: Float?,
     renderFps: Float,
     etaSeconds: Long,
@@ -1364,7 +1365,6 @@ private fun ProgressCard(
     upscaleBackend: String?,
     modelName: String?,
     onCancel: () -> Unit,
-    stabilizeOnly: Boolean = false,
     stabBackend: String? = null,
 ) {
     Card(
@@ -1385,8 +1385,6 @@ private fun ProgressCard(
                     stage == Stage.DOWNLOADING_MODEL -> stringResource(R.string.downloading_model, modelName ?: "")
                     stage == Stage.PREPARING_MODEL -> stringResource(R.string.preparing_title)
                     stage == Stage.ANALYZING -> stringResource(R.string.analyzing_title)
-                    stabilizeOnly -> stringResource(R.string.working_stabilize)
-                    upscaleOnly -> stringResource(R.string.working_upscale)
                     else -> stringResource(R.string.working, targetFps)
                 },
                 style = MaterialTheme.typography.titleLarge,

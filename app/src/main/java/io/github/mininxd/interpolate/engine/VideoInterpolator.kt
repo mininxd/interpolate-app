@@ -39,12 +39,9 @@ enum class OutputCodec(val mime: String) {
 object TargetFps {
     val OPTIONS = listOf(60, 90, 120)
     const val DEFAULT = 60
-    /** Keep the source frame rate: no interpolation, only upscaling. */
-    const val ORIGINAL = 0
 
-    /** Frame rate the encoder will run at for [target] and a source of [sourceFps]. */
-    fun effective(target: Int, sourceFps: Float?): Int =
-        if (target == ORIGINAL) (sourceFps ?: 30f).roundToInt().coerceIn(1, 240) else target
+    /** Maps a persisted or incoming value onto 60, 90 or 120. A saved Original (0) becomes 60. */
+    fun sanitize(target: Int): Int = if (target in OPTIONS) target else DEFAULT
 }
 
 data class EncoderPlan(val mime: String, val width: Int, val height: Int)
@@ -172,17 +169,12 @@ class VideoInterpolator(
             val srcH = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val rotation = if (inFormat.containsKey(MediaFormat.KEY_ROTATION)) inFormat.getInteger(MediaFormat.KEY_ROTATION) else 0
             val durationUs = if (inFormat.containsKey(MediaFormat.KEY_DURATION)) inFormat.getLong(MediaFormat.KEY_DURATION) else 0L
-            val keepTiming = options.targetFps == TargetFps.ORIGINAL
             val sourceFps = runCatching { inFormat.getNumber(MediaFormat.KEY_FRAME_RATE)?.toFloat() }.getOrNull()
                 ?.takeIf { it > 0f }
                 ?: VideoProbe.frameRateFromCount(context, input, durationUs)
-            val fps = TargetFps.effective(options.targetFps, sourceFps)
-            // Without interpolation the frames are passed through, so no motion or AI work is needed.
-            val mode = if (keepTiming) InterpolationMode.DUPLICATE else options.mode
+            val fps = TargetFps.sanitize(options.targetFps)
+            val mode = options.mode
             val upscale = options.upscale
-            if (keepTiming && upscale == UpscaleFactor.OFF && !options.stabilize.isOn) {
-                throw IllegalArgumentException("Pick a frame rate, an upscale factor or stabilization")
-            }
             val reqW = srcW * upscale.factor
             val reqH = srcH * upscale.factor
 
@@ -419,19 +411,7 @@ class VideoInterpolator(
                             missedFrames = 0
                             st.updateTexImage()
                             st.getTransformMatrix(texMatrix)
-                            if (keepTiming) {
-                                // No interpolation: every decoded frame is written at its own time.
-                                if (!havePrev || pts > prevPts) {
-                                    ingest(texMatrix)
-                                    gl.advance()
-                                    if (!havePrev) firstPts = pts
-                                    if (havePrev) lastDelta = pts - prevPts
-                                    havePrev = true
-                                    prevPts = pts
-                                    gl.renderOutput(0f, usePrevOnly = true)
-                                    emit(pts)
-                                }
-                            } else if (!havePrev) {
+                            if (!havePrev) {
                                 ingest(texMatrix)
                                 gl.advance()
                                 havePrev = true
@@ -468,7 +448,7 @@ class VideoInterpolator(
 
             // Tail: hold the last source frame for its own duration.
             val endPts = prevPts + lastDelta.coerceAtLeast(1)
-            while (!keepTiming && outTime() < endPts) {
+            while (outTime() < endPts) {
                 if (isCancelled()) throw CancellationException("Cancelled")
                 gl.renderOutput(0f, usePrevOnly = true)
                 emit(outTime().roundToLong())
